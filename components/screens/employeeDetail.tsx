@@ -151,6 +151,8 @@ type ObraRow = {
 type ObraAssignmentWithObra = {
   employee_id: string
   obra_id: string
+  assigned_from: string | null
+  assigned_to: string | null
   obras: ObraRow | ObraRow[] | null
 }
 
@@ -158,6 +160,11 @@ type AssignedObra = {
   obraId: string
   name: string
   status: string | null
+  /** Rango en que estuvo asignado; el fin existe si ya salió. */
+  desde: string | null
+  hasta: string | null
+  /** La obra terminó: va al historial, no a las obras actuales. */
+  completada: boolean
 }
 
 type EmployeeDetail = {
@@ -1248,6 +1255,8 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
 
   const [employee, setEmployee] = useState<EmployeeDetail | null>(null)
   const [projects, setProjects] = useState<AssignedObra[]>([])
+  /** Obras completadas en las que participó. Se conserva aunque esté de baja. */
+  const [historial, setHistorial] = useState<AssignedObra[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -1543,10 +1552,10 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
           interbank_clabe: mapped.interbank_clabe ?? "",
         })
 
-        /* Sólo las asignaciones VIGENTES. Antes traía todas, abiertas y
-           cerradas, así que el perfil de un trabajador dado de baja seguía
-           mostrando la obra de la que ya salió. Una fecha futura sí se
-           incluye: es una salida programada y la persona sigue ahí. */
+        /* Se traen TODAS las asignaciones, abiertas y cerradas, porque el
+           perfil muestra dos cosas distintas: las obras en las que está hoy
+           y el historial de las que ya terminaron. El reparto se hace abajo;
+           antes la consulta filtraba y el historial no existía. */
         const hoyAsignaciones = mexicoTodayISO()
         const { data: assignData, error: assignError } = await supabase
           .from("obra_assignments")
@@ -1554,6 +1563,8 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
             `
             employee_id,
             obra_id,
+            assigned_from,
+            assigned_to,
             obras (
               id,
               name,
@@ -1562,7 +1573,7 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
           `,
           )
           .eq("employee_id", id)
-          .or(`assigned_to.is.null,assigned_to.gt.${hoyAsignaciones}`)
+          .order("assigned_from", { ascending: false })
 
         if (assignError) {
           console.error("Error fetching obra_assignments:", assignError)
@@ -1574,7 +1585,7 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
             const estaDeBaja =
               (mapped.statusRaw || "").toLowerCase() !== "active"
 
-          const mappedProjects: AssignedObra[] = (estaDeBaja ? [] : rows)
+          const todas: AssignedObra[] = rows
             .map((row) => {
               const raw = row.obras
               let obra: ObraRow | null = null
@@ -1584,18 +1595,36 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
               if (!obra) return null
 
               const status = obra.status ?? null
-              const normalized = status?.toLowerCase() || ""
-              if (normalized === "closed") return null
-
               return {
                 obraId: row.obra_id,
                 name: obra.name ?? `Obra ${row.obra_id}`,
                 status,
+                desde: row.assigned_from ?? null,
+                hasta: row.assigned_to ?? null,
+                completada: (status?.toLowerCase() || "") === "closed",
               }
             })
             .filter((p): p is AssignedObra => p !== null)
 
-          setProjects(mappedProjects)
+          /* Obras actuales: la obra sigue viva Y la asignación sigue abierta.
+             Una fecha futura cuenta como vigente, es una salida programada.
+             Un trabajador dado de baja no está en ninguna obra, pase lo que
+             pase con la fecha de cierre de su asignación. */
+          const vigente = (p: AssignedObra) =>
+            !p.completada && (!p.hasta || p.hasta > hoyAsignaciones)
+
+          setProjects(estaDeBaja ? [] : todas.filter(vigente))
+
+          /* Historial: las obras completadas en las que participó. Se queda
+             aunque esté de baja — es su trayectoria, no su situación de hoy.
+             Una obra puede repetirse si entró y salió más de una vez; se
+             conserva sólo el paso más reciente para no duplicar el renglón. */
+          const vistas = new Set<string>()
+          setHistorial(
+            todas
+              .filter((p) => p.completada)
+              .filter((p) => (vistas.has(p.obraId) ? false : (vistas.add(p.obraId), true))),
+          )
         }
       } catch (e) {
         console.error(e)
@@ -5162,6 +5191,50 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
                             </div>
                           </div>
                         ))}
+                      </div>
+                    )}
+
+                    {/* ── Historial ──
+                        Las obras completadas no desaparecen del perfil: son
+                        la trayectoria del trabajador. Se quedan aunque ya no
+                        esté en la empresa. */}
+                    {historial.length > 0 && (
+                      <div className="mt-8">
+                        <div className="flex items-center gap-2 mb-3">
+                          <History className="w-4 h-4 text-slate-500" />
+                          <h4 className="text-sm font-semibold text-slate-300">
+                            Obras completadas
+                          </h4>
+                          <span className="text-xs text-slate-500">
+                            ({historial.length})
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {historial.map((obra) => (
+                            <div
+                              key={`hist-${obra.obraId}`}
+                              className="flex items-center justify-between gap-3 px-4 py-3 border border-slate-700/40 rounded-lg bg-slate-900/20"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <Building2 className="w-4 h-4 text-slate-500 shrink-0" />
+                                <div className="min-w-0">
+                                  <p className="text-sm font-medium text-slate-300 truncate">
+                                    {obra.name}
+                                  </p>
+                                  {obra.desde && (
+                                    <p className="text-[11px] text-slate-500 mt-0.5">
+                                      {formatDate(obra.desde)}
+                                      {obra.hasta ? ` – ${formatDate(obra.hasta)}` : ""}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                              <Badge className="shrink-0 bg-green-500/10 text-green-400 border border-green-500/25 text-[10px]">
+                                Completada
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>

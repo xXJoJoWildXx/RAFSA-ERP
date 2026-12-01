@@ -64,7 +64,8 @@ export function ProveedorAsignarRentaModal({
     void (async () => {
       const [emRes, obRes] = await Promise.all([
         supabase.from("empresas").select("id, name").order("name"),
-        supabase.from("obras").select("id, name, code, empresa_id").order("name"),
+        // Una renta nueva no se asigna a una obra ya completada.
+        supabase.from("obras").select("id, name, code, empresa_id").not("status", "eq", "closed").order("name"),
       ])
       if (emRes.error || obRes.error) {
         setError(`No se pudieron cargar obras: ${detalle(emRes.error ?? obRes.error)}`)

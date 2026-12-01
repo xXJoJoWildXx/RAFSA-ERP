@@ -148,6 +148,8 @@ export function AdminAttendance() {
     supabase
       .from("obras")
       .select("id, name, status")
+      // Una obra completada ya liberó a su equipo: no hay asistencia que tomar.
+      .not("status", "eq", "closed")
       .then(({ data }) => {
         const rows = (data as ObraOpt[]) ?? []
         rows.sort((a, b) => {
