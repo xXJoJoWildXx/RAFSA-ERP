@@ -4,6 +4,11 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { supabase } from "@/lib/supabaseClient"
 import { estadoPorDefecto } from "@/lib/payroll/asistencia"
 import { useHorasExtra, HORAS_MAX } from "@/lib/useHorasExtra"
+import { useAuth } from "@/lib/auth-context"
+import { BotonesDescarga, type FormatoDescarga } from "@/components/botonesDescarga"
+import { cargarReporteAsistencia } from "@/lib/asistenciaReporte"
+import { generateAsistenciaReportePdf } from "@/lib/asistenciaReportePdf"
+import { generateAsistenciaReporteExcel } from "@/lib/asistenciaReporteExcel"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -127,6 +132,7 @@ function weekCells(weekStart: string): WeekCell[] {
 const STATUS_RANK: Record<string, number> = { in_progress: 0, planned: 1, paused: 2, closed: 3 }
 
 export function AdminAttendance() {
+  const { user } = useAuth()
   const weeks = useMemo(() => listMondayWeeks(8), [])
   const [obras, setObras] = useState<ObraOpt[]>([])
   const [obraId, setObraId] = useState<string>("")
@@ -138,6 +144,7 @@ export function AdminAttendance() {
   const [savingCell, setSavingCell] = useState<string | null>(null)
   const [savingAll, setSavingAll] = useState(false)
   const [query, setQuery] = useState("")
+  const [errorReporte, setErrorReporte] = useState<string | null>(null)
 
   const period = weeks.find((p) => p.weekStart === week)
   const cells = useMemo(() => (week ? weekCells(week) : []), [week])
@@ -291,6 +298,23 @@ export function AdminAttendance() {
 
   const { horasDe, ajustar } = useHorasExtra(guardarHorasExtra)
 
+  /* Reporte de la semana. Abarca TODAS las obras, no la seleccionada: el
+     bloque de activos sin obra sólo tiene sentido a nivel empresa, y así el
+     botón sirve aunque no se haya elegido obra todavía. */
+  const descargarReporte = useCallback(async (formato: FormatoDescarga) => {
+    setErrorReporte(null)
+    const periodo = weeks.find((p) => p.weekStart === week)
+    if (!periodo) return
+    const r = await cargarReporteAsistencia(
+      periodo.weekStart,
+      periodo.weekEnd,
+      periodo.label,
+      user?.display_name || user?.email || "Sistema",
+    )
+    if (formato === "pdf") generateAsistenciaReportePdf(r)
+    else await generateAsistenciaReporteExcel(r)
+  }, [week, weeks, user])
+
   // Marcar a TODOS los de la obra, en TODA la semana (Lun–Sáb) como "Asistió"
   async function markAllWeekPresent() {
     if (!obraId || team.length === 0) return
@@ -368,6 +392,22 @@ export function AdminAttendance() {
             </Select>
           </div>
 
+          {/* Reporte de la semana — no depende de la obra elegida. */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-xs font-medium text-slate-400 lg:opacity-0 lg:select-none">
+              Reporte
+            </label>
+            <BotonesDescarga
+              onDescargar={descargarReporte}
+              etiqueta="Reporte de la semana"
+              disabled={!week}
+              tono="azul"
+              tituloPdf="Asistencias y horas extra de la semana, en PDF"
+              tituloExcel="Asistencias y horas extra de la semana, en Excel"
+              onError={setErrorReporte}
+            />
+          </div>
+
           <div className="flex flex-col gap-1.5">
             <label className="text-xs font-medium text-slate-400">Semana (Lun – Dom)</label>
             <Select value={week} onValueChange={setWeek}>
@@ -393,6 +433,12 @@ export function AdminAttendance() {
           )}
         </div>
       </div>
+
+      {errorReporte && (
+        <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
+          {errorReporte}
+        </div>
+      )}
 
       {/* Sin obra */}
       {!obraId && (
