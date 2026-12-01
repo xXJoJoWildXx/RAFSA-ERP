@@ -342,7 +342,8 @@ function NuevoEnvio({ abierto, onCerrar, onEnviado }: {
     void (async () => {
       const [emRes, obRes, prRes] = await Promise.all([
         supabase.from("empresas").select("id, name").order("name"),
-        supabase.from("obras").select("id, name, code, empresa_id").order("name"),
+        // No se surte material a una obra completada.
+        supabase.from("obras").select("id, name, code, empresa_id").not("status", "eq", "closed").order("name"),
         supabase.from("proveedores_productos")
           .select("id, descripcion, codigo, unidad, stock, last_price")
           .eq("kind", "product").eq("is_active", true).gt("stock", 0)

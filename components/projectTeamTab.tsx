@@ -109,6 +109,13 @@ const selectContentCls = "bg-slate-800 border-slate-700 text-slate-200"
 const btnOutlineCls = "border-slate-700 text-slate-400 hover:bg-slate-700/60 hover:text-slate-200"
 
 export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamChange }: Props) {
+  /* Una obra completada conserva el equipo que tuvo: el trigger de la base
+     cerró todas sus asignaciones, así que el filtro de "quién está hoy" la
+     dejaría vacía. Aquí se muestran todas, como historial de solo lectura,
+     y se bloquea agregar o quitar gente de una obra que ya terminó. */
+  const obraCompletada = (obraInfo?.status ?? "").toLowerCase() === "closed"
+  const puedeGestionar = allowManage && !obraCompletada
+
   // Etiqueta de la obra para el registro de actividades
   const obraNombre = obraInfo?.name ?? null
   const obraCodigo = obraInfo?.code ?? null
@@ -580,14 +587,18 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
     fetchEmployees()
   }
 
+  /* En una obra en curso "Miembros" es quién está HOY: las asignaciones
+     terminadas salen, si no la obra acumula para siempre a todo el que pasó
+     por ella. En una obra completada no hay un "hoy" que valga, así que se
+     muestra el equipo completo que trabajó en ella. */
+  const visibles = useMemo(
+    () => (obraCompletada ? members : members.filter(isActiveAssignment)),
+    [members, obraCompletada],
+  )
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
-    return members.filter((m) => {
-      /* "Miembros" es quién está HOY en la obra. Las asignaciones terminadas
-         (y las de gente dada de baja, que el trigger cierra sola) salen de la
-         lista en vez de quedarse marcadas como histórico: si no, la obra
-         acumula para siempre a todo el que pasó por ella. */
-      if (!isActiveAssignment(m)) return false
+    return visibles.filter((m) => {
 
       const matchSearch =
         !q ||
@@ -597,7 +608,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
       const matchRole = roleFilter === "all" || (m.role_on_site || "") === roleFilter
       return matchSearch && matchRole
     })
-  }, [members, search, roleFilter])
+  }, [visibles, search, roleFilter])
 
   const employeesForModal = useMemo(() => {
     if (!addForm.role_on_site) return employees
@@ -901,11 +912,15 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
       <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-100">Equipo de la obra</h2>
-          <p className="text-sm text-slate-400">Asignaciones del personal a esta obra.</p>
+          <p className="text-sm text-slate-400">
+            {obraCompletada
+              ? "La obra está completada: su equipo quedó liberado y esto es el registro de quienes trabajaron en ella."
+              : "Asignaciones del personal a esta obra."}
+          </p>
         </div>
 
         <div className="flex gap-2">
-          {obraInfo && members.filter(isActiveAssignment).length > 0 && (
+          {obraInfo && visibles.length > 0 && (
             <Button
               variant="outline"
               onClick={handleGeneratePDF}
@@ -919,7 +934,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
             </Button>
           )}
 
-          {allowManage && (
+          {puedeGestionar && (
             <Button onClick={handleOpenAdd} className="bg-[#0174bd] hover:bg-[#015a94] text-white cursor-pointer">
               <UserPlus className="w-4 h-4 mr-2" />
               Agregar miembro
@@ -973,7 +988,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                     </div>
                   </div>
 
-                  {allowManage && (
+                  {puedeGestionar && (
                     <div className="flex flex-col gap-1 shrink-0">
                       <Button
                         size="sm"
@@ -1006,7 +1021,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
         })}
 
         {/* Boton para agregar segundo slot */}
-        {allowManage && !showSecondSlot && directors.length < 2 && (
+        {puedeGestionar && !showSecondSlot && directors.length < 2 && (
           <button
             onClick={() => {
               setShowSecondSlot(true)
@@ -1055,11 +1070,10 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
           </div>
 
           <div className="text-sm text-slate-500">
-            {/* Cuenta a los que están en la obra, no a todo el que pasó por
-                ella: debe cuadrar con los renglones de la tabla. */}
-            Total:{" "}
+            {/* Debe cuadrar con los renglones de la tabla. */}
+            {obraCompletada ? "Equipo que trabajó la obra" : "Total"}:{" "}
             <span className="font-semibold text-slate-300">
-              {members.filter(isActiveAssignment).length}
+              {visibles.length}
             </span>
           </div>
         </div>
@@ -1090,7 +1104,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
           ) : filtered.length === 0 ? (
             <div className="py-10 text-center text-slate-500 text-sm">
               No hay miembros asignados aun.
-              {allowManage && (
+              {puedeGestionar && (
                 <div className="mt-2">
                   <Button
                     size="sm"
@@ -1151,7 +1165,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                               </span>
                             )
                           }
-                          if (allowManage) {
+                          if (puedeGestionar) {
                             return (
                               <button
                                 onClick={() => handleToggleForaneo(m)}
@@ -1183,7 +1197,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                           <span className="text-slate-600">—</span>
                         ) : m.residence_location ? (
                           <span className="text-slate-300">{m.residence_location}</span>
-                        ) : allowManage ? (
+                        ) : puedeGestionar ? (
                           <input
                             type="text"
                             value={residenceDraft[m.employee_id] ?? ""}
@@ -1217,7 +1231,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                               </div>
                             )
                           }
-                          if (allowManage) {
+                          if (puedeGestionar) {
                             const range: DateRange | undefined = m.next_bajada_date
                               ? {
                                   from: new Date(m.next_bajada_date + "T00:00:00"),
@@ -1292,7 +1306,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                       <TableCell>
                         {!m.is_foraneo ? (
                           <span className="text-slate-600">—</span>
-                        ) : allowManage ? (
+                        ) : puedeGestionar ? (
                           <div className="flex items-center gap-1">
                             <span className="text-slate-500 text-xs">$</span>
                             <input
@@ -1321,13 +1335,13 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                           {m.assigned_from}
                           {m.assigned_to ? `  ${m.assigned_to}` : ""}
                         </span>
-                        {!isActiveAssignment(m) && (
+                        {!obraCompletada && !isActiveAssignment(m) && (
                           <div className="text-xs text-slate-600 mt-1">historico</div>
                         )}
                       </TableCell>
 
                       <TableCell className="text-right">
-                        {allowManage ? (
+                        {puedeGestionar ? (
                           <Button variant="destructive" size="icon" onClick={() => handleRemoveMember(m)}>
                             <Trash2 className="w-4 h-4" />
                           </Button>

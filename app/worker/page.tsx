@@ -110,10 +110,14 @@ export default function WorkerDashboard() {
       setMyEmployeeId(employee.id)
 
       // 2. Get obra assignments for this employee
+      /* Igual que en la lista de obras: una asignación cerrada ya no cuenta.
+         Al completar una obra el trigger cierra las suyas y desaparece. */
+      const hoyISO = new Date().toLocaleDateString("en-CA", { timeZone: "America/Mexico_City" })
       const { data: assignments } = await supabase
         .from("obra_assignments")
         .select("obra_id")
         .eq("employee_id", employee.id)
+        .or(`assigned_to.is.null,assigned_to.gte.${hoyISO}`)
 
       if (!assignments || assignments.length === 0) {
         setLoading(false)

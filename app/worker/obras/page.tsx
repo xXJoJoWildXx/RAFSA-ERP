@@ -76,10 +76,15 @@ export default function WorkerObrasPage() {
         return
       }
 
+      /* Sólo las asignaciones VIGENTES. Al completar una obra el trigger de
+         la base cierra las suyas, y así la obra desaparece sola de aquí. Una
+         fecha futura sí cuenta: es una salida programada. */
+      const hoyISO = new Date().toLocaleDateString("en-CA", { timeZone: "America/Mexico_City" })
       const { data: assignments } = await supabase
         .from("obra_assignments")
         .select("obra_id")
         .eq("employee_id", employee.id)
+        .or(`assigned_to.is.null,assigned_to.gte.${hoyISO}`)
 
       if (!assignments || assignments.length === 0) {
         setLoading(false)
@@ -92,6 +97,7 @@ export default function WorkerObrasPage() {
         .from("obras")
         .select("id, code, name, client_name, location_text, status, start_date_planned, start_date_actual, end_date_planned")
         .in("id", obraIds)
+        .not("status", "eq", "closed")
         .order("name")
 
       setObras(obrasData ?? [])
