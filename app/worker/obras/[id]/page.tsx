@@ -37,6 +37,8 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { cn } from "@/lib/utils"
+import { esDomingo, estadoPorDefecto } from "@/lib/payroll/asistencia"
+import { useHorasExtra, HORAS_MAX } from "@/lib/useHorasExtra"
 
 /* ─── Types ─── */
 
@@ -62,7 +64,7 @@ type TeamMember = {
   role_on_site: string | null
 }
 
-type AttendanceStatus = "present" | "absent" | "half_day" | "justified" | "bajada"
+type AttendanceStatus = "present" | "absent" | "half_day" | "justified" | "bajada" | "descanso"
 
 type AttendanceRecord = {
   id: string
@@ -112,6 +114,8 @@ const ATTENDANCE_CONFIG: Record<AttendanceStatus, { label: string; short: string
   half_day: { label: "Medio día", short: "½", icon: Clock, color: "text-amber-400", bg: "bg-amber-500/20", border: "border-amber-500/30" },
   justified: { label: "Justificada", short: "J", icon: CalendarCheck, color: "text-blue-400", bg: "bg-blue-500/20", border: "border-blue-500/30" },
   bajada: { label: "Fecha de bajada", short: "FB", icon: CalendarDays, color: "text-purple-400", bg: "bg-purple-500/20", border: "border-purple-500/30" },
+  // Domingo: la fila sólo existe para cargar horas extra. Ni asistencia ni falta.
+  descanso: { label: "Descanso", short: "D", icon: Clock, color: "text-slate-400", bg: "bg-slate-700/40", border: "border-slate-600/40" },
 }
 
 const DAYS_SHORT = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
@@ -210,7 +214,6 @@ export default function WorkerObraDetailPage() {
   const [loadingAttendance, setLoadingAttendance] = useState(false)
   const [savingCell, setSavingCell] = useState<string | null>(null) // "employeeId-date"
   const [overtimeOpen, setOvertimeOpen] = useState<string | null>(null) // employeeId with open overtime panel
-  const [savingOvertime, setSavingOvertime] = useState<string | null>(null)
 
   // Transfer state
   const [myEmployeeId, setMyEmployeeId] = useState<string | null>(null)
@@ -356,6 +359,10 @@ export default function WorkerObraDetailPage() {
 
     const existing = attendance.find((a: AttendanceRecord) => a.employee_id === employeeId && a.date === date)
 
+    // El domingo se paga venga o no venga, así que no se marca asistencia ni
+    // falta. Lo único que se captura ese día son las horas extra.
+    if (esDomingo(date)) return
+
     const statusCycle: AttendanceStatus[] = ["present", "absent", "half_day", "justified"]
     let nextStatus: AttendanceStatus
 
@@ -401,12 +408,13 @@ export default function WorkerObraDetailPage() {
     setSavingCell(null)
   }
 
-  /* ─── Update overtime hours ─── */
-  const updateOvertime = async (employeeId: string, date: string, hours: number) => {
+  /* ─── Guardado de horas extra ───
+     Sólo escribe. El número en pantalla lo lleva useHorasExtra, que acumula
+     los clics y manda una sola escritura cuando el usuario se detiene: así
+     diez clics seguidos suben diez horas y no se pierde ninguno. */
+  const guardarHorasExtra = useCallback(async (employeeId: string, date: string, clamped: number) => {
     if (!user || !id) return
     if (!isDateEditable(date)) return // fuera de la ventana de captura
-    const clamped = Math.max(0, Math.min(24, hours))
-    setSavingOvertime(`${employeeId}-${date}`)
 
     const existing = attendance.find((a: AttendanceRecord) => a.employee_id === employeeId && a.date === date)
 
@@ -429,7 +437,7 @@ export default function WorkerObraDetailPage() {
           obra_id: id,
           employee_id: employeeId,
           date,
-          status: "present",
+          status: estadoPorDefecto(date),
           overtime_hours: clamped,
           recorded_by: user.id,
         })
@@ -440,8 +448,10 @@ export default function WorkerObraDetailPage() {
         setAttendance((prev: AttendanceRecord[]) => [...prev, data as AttendanceRecord])
       }
     }
-    setSavingOvertime(null)
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, id, attendance])
+
+  const { horasDe, ajustar: ajustarHorasExtra } = useHorasExtra(guardarHorasExtra)
 
   /* ─── Navegación: en vista de día avanza un día, en vista de semana una semana ─── */
   const goToPrev = () => {
@@ -920,8 +930,9 @@ export default function WorkerObraDetailPage() {
                   const cfg = record ? ATTENDANCE_CONFIG[record.status as AttendanceStatus] : null
                   const isSaving = savingCell === `${member.id}-${selectedDate}`
                   const isOvertimeOpen = overtimeOpen === member.id
-                  const currentOT = record?.overtime_hours ?? 0
-                  const isSavingOT = savingOvertime === `${member.id}-${selectedDate}`
+                  // El número que se ve es el último clic del usuario, no lo
+                  // último confirmado por la base.
+                  const currentOT = horasDe(member.id, selectedDate, record?.overtime_hours)
 
                   return (
                     <div key={member.id}>
@@ -961,7 +972,10 @@ export default function WorkerObraDetailPage() {
                         {/* Attendance button — large touch target */}
                         {(() => {
                           const isBajada = record?.status === "bajada"
-                          const bloqueado = isBajada || !canEditSelectedDate
+                          // Domingo: se paga igual, así que no hay estado que
+                          // marcar. Sólo quedan las horas extra, en su pestaña.
+                          const esDom = esDomingo(selectedDate)
+                          const bloqueado = isBajada || esDom || !canEditSelectedDate
                           return (
                             <button
                               onClick={() => !bloqueado && cycleAttendance(member.id, selectedDate)}
@@ -978,6 +992,11 @@ export default function WorkerObraDetailPage() {
                             >
                               {isSaving ? (
                                 <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : esDom && !isBajada ? (
+                                <>
+                                  <Clock className="w-5 h-5" />
+                                  <span className="text-[9px] mt-0.5">Desc.</span>
+                                </>
                               ) : cfg ? (
                                 <>
                                   {(() => { const Icon = cfg.icon; return <Icon className="w-5 h-5" /> })()}
@@ -997,8 +1016,8 @@ export default function WorkerObraDetailPage() {
                           <span className="text-xs text-slate-400">Horas extras:</span>
                           <div className="flex items-center gap-1.5 bg-slate-800 rounded-lg border border-slate-700 p-1">
                             <button
-                              onClick={() => updateOvertime(member.id, selectedDate, currentOT - 1)}
-                              disabled={currentOT <= 0 || !!isSavingOT}
+                              onClick={() => ajustarHorasExtra(member.id, selectedDate, currentOT - 1)}
+                              disabled={currentOT <= 0}
                               className="w-8 h-8 rounded-md bg-slate-700 hover:bg-slate-600 text-slate-300 flex items-center justify-center disabled:opacity-30 transition-colors"
                             >
                               <Minus className="w-3.5 h-3.5" />
@@ -1006,23 +1025,23 @@ export default function WorkerObraDetailPage() {
                             <input
                               type="number"
                               min={0}
-                              max={24}
+                              max={HORAS_MAX}
                               value={currentOT}
                               onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                                 const v = parseFloat(e.target.value)
-                                if (!isNaN(v)) updateOvertime(member.id, selectedDate, v)
+                                if (e.target.value === "") { ajustarHorasExtra(member.id, selectedDate, 0); return }
+                                if (!isNaN(v)) ajustarHorasExtra(member.id, selectedDate, v)
                               }}
                               className="w-12 h-8 text-center bg-transparent text-slate-100 font-semibold text-sm outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                             />
                             <button
-                              onClick={() => updateOvertime(member.id, selectedDate, currentOT + 1)}
-                              disabled={currentOT >= 24 || !!isSavingOT}
+                              onClick={() => ajustarHorasExtra(member.id, selectedDate, currentOT + 1)}
+                              disabled={currentOT >= HORAS_MAX}
                               className="w-8 h-8 rounded-md bg-slate-700 hover:bg-slate-600 text-slate-300 flex items-center justify-center disabled:opacity-30 transition-colors"
                             >
                               <Plus className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                          {isSavingOT && <Loader2 className="w-4 h-4 text-orange-400 animate-spin" />}
                         </div>
                       )}
                     </div>
@@ -1086,7 +1105,8 @@ export default function WorkerObraDetailPage() {
                         const isFuture = date > today
                         const isClosed = !isDateEditable(date) && !isFuture // periodo ya cerrado
                         const isBajada = record?.status === "bajada"
-                        const isDisabled = isSaving || isFuture || isClosed || isBajada
+                        const esDom = esDomingo(date)
+                        const isDisabled = isSaving || isFuture || isClosed || isBajada || esDom
 
                         return (
                           <button
@@ -1109,6 +1129,15 @@ export default function WorkerObraDetailPage() {
                           >
                             {isSaving ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : esDom && !isBajada ? (
+                              /* Domingo: el dato que importa son las horas
+                                 extra, no un estado que nunca cambia. La
+                                 bajada del foráneo sí puede caer en domingo
+                                 y se sigue viendo con su marcador de abajo. */
+                              <span className={cn("text-[10px] font-bold tabular-nums",
+                                (record?.overtime_hours ?? 0) > 0 ? "text-orange-400" : "text-slate-700")}>
+                                {(record?.overtime_hours ?? 0) > 0 ? `${record!.overtime_hours}h` : "D"}
+                              </span>
                             ) : cfg ? (
                               cfg.short
                             ) : (

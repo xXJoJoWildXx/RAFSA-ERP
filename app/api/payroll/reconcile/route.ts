@@ -13,6 +13,8 @@ import { NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
 import { parseContpaqi, normalizeCode } from "@/lib/payroll/contpaqi"
 import { getWorkDatesFromWeekStart } from "@/lib/payroll/weeks"
+import { sueldoPorFaltas } from "@/lib/payroll/sueldo"
+import { horasExtraDeLaSemana } from "@/lib/payroll/asistencia"
 import type { ReconLine, ReconResult, ReconStatus } from "@/lib/payroll/types"
 
 export const runtime = "nodejs"
@@ -185,18 +187,23 @@ export async function POST(req: Request) {
       const otCost = Number(emp.overtime_hour_cost) || 0
 
       let daysAbsent = 0
-      let overtimeHours = 0
       const obras = new Set<string>()
+
+      // Horas extra de los SIETE días: el domingo no cuenta asistencia ni
+      // falta, pero quien trabaja ese día cobra la jornada como extra.
+      const overtimeHours = horasExtraDeLaSemana(recs)
+
+      // Las obras salen de todos los registros de la semana, domingo incluido:
+      // si sólo trabajó el domingo, esa obra igual debe aparecer en su renglón.
+      for (const r of recs) {
+        if (r.obra_id && obraNameById.get(r.obra_id)) obras.add(obraNameById.get(r.obra_id)!)
+      }
 
       for (const workDate of workDates) {
         const dayRecs = recs.filter((r) => r.date === workDate)
         if (dayRecs.length === 0) {
           daysAbsent += 1 // sin registro = falta (igual que nominasTab)
           continue
-        }
-        for (const r of dayRecs) {
-          overtimeHours += Number(r.overtime_hours) || 0
-          if (r.obra_id && obraNameById.get(r.obra_id)) obras.add(obraNameById.get(r.obra_id)!)
         }
         const statuses = dayRecs.map((r) => r.status)
         if (statuses.includes("present") || statuses.includes("bajada")) {
@@ -208,9 +215,9 @@ export async function POST(req: Request) {
         }
       }
 
-      let salaryPaid =
-        daysAbsent === 0 ? realSalary : realSalary - (realSalary / 7) * daysAbsent
-      salaryPaid = round2(salaryPaid)
+      // Misma regla que el sync de obra: la semana faltada completa no paga
+      // sueldo, pero viáticos y bonificación sí se suman abajo.
+      const salaryPaid = sueldoPorFaltas(realSalary, daysAbsent)
       const overtimePay = round2(overtimeHours * otCost)
       const total = round2(salaryPaid + bonus + viatics + overtimePay)
       return { total, obras, daysAbsent }

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { supabase } from "@/lib/supabaseClient"
+import { estadoPorDefecto } from "@/lib/payroll/asistencia"
+import { useHorasExtra, HORAS_MAX } from "@/lib/useHorasExtra"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -34,7 +36,7 @@ type TeamMember = {
   position_title: string | null
   role_on_site: string | null
 }
-type AttStatus = "present" | "absent" | "half_day" | "justified" | "bajada"
+type AttStatus = "present" | "absent" | "half_day" | "justified" | "bajada" | "descanso"
 type AttRecord = {
   id: string
   employee_id: string
@@ -58,6 +60,9 @@ const SQ: Record<AttStatus, { label: string; icon: typeof Check; cls: string }> 
   half_day: { label: "½ día", icon: Clock, cls: "bg-amber-500 border-amber-500 text-white" },
   justified: { label: "Justif.", icon: CalendarCheck, cls: "bg-blue-500 border-blue-500 text-white" },
   bajada: { label: "Bajada", icon: CalendarDays, cls: "bg-purple-500 border-purple-500 text-white" },
+  // El domingo nunca se marca a mano: la fila existe sólo cuando se le
+  // capturan horas extra. No es asistencia ni falta.
+  descanso: { label: "Descanso", icon: Clock, cls: "bg-slate-700 border-slate-600 text-slate-300" },
 }
 
 const DAY_NAMES = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
@@ -255,9 +260,10 @@ export function AdminAttendance() {
     setStatus(empId, date, next)
   }
 
-  async function setOvertime(empId: string, date: string, hours: number) {
+  // Escritura pura: la mueve useHorasExtra cuando el usuario deja de hacer
+  // clic. No deshabilita nada ni espera a nadie para pintar el número.
+  const guardarHorasExtra = useCallback(async (empId: string, date: string, clamped: number) => {
     if (!obraId) return
-    const clamped = Math.max(0, Math.min(24, Math.round(hours)))
     const { data: auth } = await supabase.auth.getUser()
     const existing = recOf(empId, date)
     if (existing) {
@@ -271,12 +277,17 @@ export function AdminAttendance() {
     } else {
       const { data } = await supabase
         .from("obra_attendance")
-        .insert({ obra_id: obraId, employee_id: empId, date, status: "present", overtime_hours: clamped, recorded_by: auth?.user?.id ?? null })
+        // En domingo la fila nace como 'descanso': lleva las horas extra sin
+        // contar como asistencia. El resto de los días sigue siendo 'present'.
+        .insert({ obra_id: obraId, employee_id: empId, date, status: estadoPorDefecto(date), overtime_hours: clamped, recorded_by: auth?.user?.id ?? null })
         .select("id, employee_id, date, status, overtime_hours, bajada_kind")
         .single()
       if (data) setAttendance((p) => [...p, data as AttRecord])
     }
-  }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [obraId, attendance])
+
+  const { horasDe, ajustar } = useHorasExtra(guardarHorasExtra)
 
   // Marcar a TODOS los de la obra, en TODA la semana (Lun–Sáb) como "Asistió"
   async function markAllWeekPresent() {
@@ -316,7 +327,12 @@ export function AdminAttendance() {
   }, [team, query])
 
   function weekSummary(empId: string) {
-    const c = { present: 0, absent: 0, half_day: 0, justified: 0, bajada: 0, sin: 0 }
+    // Sólo Lun–Sáb: el domingo no suma asistencia ni falta. Su estado
+    // 'descanso' entra en el contador para que el tipo cubra los cinco
+    // estados posibles, pero nunca se incrementa desde aquí.
+    const c: Record<AttStatus | "sin", number> = {
+      present: 0, absent: 0, half_day: 0, justified: 0, bajada: 0, descanso: 0, sin: 0,
+    }
     for (const cell of workCells) {
       const r = recOf(empId, cell.date)
       if (!r) c.sin++
@@ -470,11 +486,17 @@ export function AdminAttendance() {
                   <span className="text-red-400 font-medium">Falta</span> →{" "}
                   <span className="text-amber-400 font-medium">½ día</span> →{" "}
                   <span className="text-blue-400 font-medium">Justificada</span>.
+                  <br />
+                  El <span className="text-slate-400 font-medium">domingo</span> no se marca: se paga igual
+                  haya venido o no. Si trabajó, su jornada se captura como{" "}
+                  <span className="text-orange-400 font-medium">horas extra</span>.
                 </p>
                 <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
                   {cells.map((c) => {
                     const rec = recOf(selectedMember.id, c.date)
-                    const ot = rec?.overtime_hours ?? 0
+                    // Lo que ve el usuario: su último clic, no lo último que
+                    // alcanzó a confirmar la base.
+                    const ot = horasDe(selectedMember.id, c.date, rec?.overtime_hours)
                     const key = `${selectedMember.id}-${c.date}`
                     const busy = savingCell === key
                     const isToday = c.date === todayStr()
@@ -501,8 +523,26 @@ export function AdminAttendance() {
 
                         {/* Cuadrito clickeable */}
                         {c.isSunday ? (
-                          <div className="h-20 flex items-center justify-center bg-slate-900/20 text-[11px] text-slate-600">
-                            Descanso
+                          /* El domingo no se marca asistencia ni falta: se paga
+                             igual. Lo único que se captura es el tiempo extra
+                             de quien sí vino, que se cobra como horas extra. */
+                          <div className="h-20 flex flex-col items-center justify-center gap-0.5 bg-slate-900/20 px-1 text-center">
+                            {rec?.status === "bajada" ? (
+                              /* La bajada del foráneo la pone el módulo de
+                                 foráneos y sí puede caer en domingo: se
+                                 muestra, aunque aquí no se pueda cambiar. */
+                              <>
+                                <CalendarDays className="w-4 h-4 text-purple-400" />
+                                <span className="text-[10px] font-semibold text-purple-400">Bajada</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-[11px] text-slate-600">Descanso</span>
+                                <span className="text-[9px] leading-tight text-slate-600">
+                                  {ot > 0 ? "trabajado como extra" : "sólo horas extra"}
+                                </span>
+                              </>
+                            )}
                           </div>
                         ) : (
                           <button
@@ -529,30 +569,29 @@ export function AdminAttendance() {
                           </button>
                         )}
 
-                        {/* Horas extra */}
-                        {!c.isSunday && (
+                        {/* Horas extra — los siete días, domingo incluido. */}
+                        {(
                           <div className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-slate-900/40 border-t border-slate-700/50">
-                            <button onClick={() => setOvertime(selectedMember.id, c.date, ot - 1)} disabled={busy || ot <= 0}
+                            <button onClick={() => ajustar(selectedMember.id, c.date, ot - 1)} disabled={ot <= 0}
                               className="w-7 h-7 rounded-md border border-slate-600 text-slate-300 hover:bg-slate-700/60 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default">
                               <Minus className="w-4 h-4" />
                             </button>
                             <input
-                              key={`${selectedMember.id}-${c.date}-${ot}`}
                               type="number"
                               min={0}
-                              max={24}
-                              defaultValue={ot}
-                              disabled={busy}
+                              max={HORAS_MAX}
+                              value={ot}
                               onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur() }}
-                              onBlur={(e) => {
-                                const v = parseInt(e.target.value, 10)
-                                if (!Number.isNaN(v) && v !== ot) setOvertime(selectedMember.id, c.date, v)
-                                else if (e.target.value === "" && ot !== 0) setOvertime(selectedMember.id, c.date, 0)
+                              onChange={(e) => {
+                                const txt = e.target.value
+                                if (txt === "") { ajustar(selectedMember.id, c.date, 0); return }
+                                const v = parseInt(txt, 10)
+                                if (!Number.isNaN(v)) ajustar(selectedMember.id, c.date, v)
                               }}
                               className={`w-11 h-7 text-center text-base font-bold tabular-nums rounded-md bg-slate-900 border border-slate-600 focus:border-[#0174bd] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${ot > 0 ? "text-orange-400" : "text-slate-400"}`}
                             />
                             <span className="text-xs text-slate-500">h</span>
-                            <button onClick={() => setOvertime(selectedMember.id, c.date, ot + 1)} disabled={busy}
+                            <button onClick={() => ajustar(selectedMember.id, c.date, ot + 1)} disabled={ot >= HORAS_MAX}
                               className="w-7 h-7 rounded-md border border-slate-600 text-slate-300 hover:bg-slate-700/60 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default">
                               <Plus className="w-4 h-4" />
                             </button>
