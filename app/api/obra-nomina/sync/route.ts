@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { createClient } from "@supabase/supabase-js"
+import { sueldoPorFaltas } from "@/lib/payroll/sueldo"
+import { horasExtraDeLaSemana } from "@/lib/payroll/asistencia"
 
 export const runtime = "nodejs"
 
@@ -236,7 +238,12 @@ export async function POST(req: NextRequest) {
         let daysWorked = 0
         let daysBajada = 0
         let daysAbsent = 0
-        let overtimeHours = 0
+
+        // Horas extra de los SIETE días. El domingo no entra en workDates
+        // porque no se le cuenta asistencia ni falta, pero quien trabaja ese
+        // día cobra toda la jornada como extra y esas horas sí se pagan.
+        const overtimeHours = horasExtraDeLaSemana(empAtt)
+
         for (const wd of workDates) {
           const rec = empAtt.find((a) => a.date === wd)
           if (!rec || rec.status === "absent" || rec.status === "justified") {
@@ -250,11 +257,12 @@ export async function POST(req: NextRequest) {
             daysWorked += 1
             daysBajada += 1
           }
-          if (rec) overtimeHours += Number(rec.overtime_hours) || 0
         }
 
-        const salaryPaid =
-          daysAbsent === 0 ? realSalary : round2(realSalary - (realSalary / 7) * daysAbsent)
+        // Faltas descuentan un séptimo cada una, y la semana faltada completa
+        // deja el sueldo en cero: el domingo se gana trabajando. Viáticos,
+        // bonificación y horas extra se suman aparte y no se tocan.
+        const salaryPaid = sueldoPorFaltas(realSalary, daysAbsent)
         const overtimePay = round2(overtimeHours * otRate)
         const total = round2(salaryPaid + bonus + viatics + overtimePay)
 
