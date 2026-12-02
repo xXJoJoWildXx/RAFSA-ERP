@@ -3,7 +3,8 @@
 // Excel del reporte semanal de asistencias y horas extra. Tres hojas:
 //   · Resumen       — los números de la semana y el desglose por obra
 //   · Asistencia    — una fila por trabajador, los 7 días en columnas
-//   · Sin obra      — activos que no pertenecen a ninguna obra
+//   · Sin asistencia — con obra, pero sin un solo día capturado
+//   · Sin obra       — activos que no pertenecen a ninguna obra
 //
 // Los conteos van como NÚMERO, no como texto: la hoja se filtra y se suma.
 
@@ -105,8 +106,11 @@ export async function generateAsistenciaReporteExcel(r: ReporteAsistencia): Prom
   dato("Horas extra", tt.horasExtra, "0.0")
   dato("   de ellas, en domingo", tt.horasExtraDomingo, "0.0")
   dato("Captura de la semana", cobertura, "0%", true)
+  dato("Con obra, sin asistencia capturada", r.sinAsistencia.length, undefined, true)
   dato("Activos sin obra asignada", r.sinObra.length, undefined, true)
   if (r.exentos > 0) dato("   exentos de asistencia (no listados)", r.exentos)
+  if (r.altasFueraDeRango > 0)
+    dato("Filas cuya alta no cubre la semana", r.altasFueraDeRango)
 
   fila += 1
   ws.getCell(`A${fila}`).value = "Por obra"
@@ -140,11 +144,12 @@ export async function generateAsistenciaReporteExcel(r: ReporteAsistencia): Prom
   }
 
   // ═══════════════ Hoja 2: Asistencia ═══════════════
-  const wd = wb.addWorksheet("Asistencia", { views: [{ state: "frozen", ySplit: 1, xSplit: 3 }] })
+  const wd = wb.addWorksheet("Asistencia", { views: [{ state: "frozen", ySplit: 1, xSplit: 4 }] })
   wd.columns = [
     { header: "Obra",        key: "obra",  width: 30 },
     { header: "Empleado",    key: "emp",   width: 34 },
     { header: "Puesto",      key: "pue",   width: 24 },
+    { header: "Alta cubre la semana", key: "alta", width: 20 },
     ...r.fechas.map((f) => ({
       header: `${f.nombre} ${f.fecha.slice(8)}`,
       key: f.fecha,
@@ -174,9 +179,17 @@ export async function generateAsistenciaReporteExcel(r: ReporteAsistencia): Prom
       row.getCell(1).value = o.codigo ? `${o.codigo} · ${o.nombre}` : o.nombre
       row.getCell(2).value = f.nombre
       row.getCell(3).value = f.puesto ?? ""
+      /* "No" = aparece por su asistencia, no por su alta: o se dio de alta
+         después y se capturó hacia atrás, o apoyó sin alta en esa obra. */
+      row.getCell(4).value = f.altaFueraDeRango ? "No" : "Sí"
+      if (f.altaFueraDeRango) {
+        row.getCell(4).font = { bold: true, color: { argb: "FFB45309" } }
+      }
+      row.getCell(4).alignment = { horizontal: "center" }
+      row.getCell(4).border = thin
 
       f.dias.forEach((d, i) => {
-        const c = row.getCell(4 + i)
+        const c = row.getCell(5 + i)
         // El texto dice el estado y las horas; el color lo hace legible de golpe.
         c.value = d.horasExtra > 0
           ? `${ETIQUETA[d.estado]} +${d.horasExtra}h`
@@ -189,7 +202,7 @@ export async function generateAsistenciaReporteExcel(r: ReporteAsistencia): Prom
 
       const nums = [f.asistencias, f.faltas, f.medios, f.justificadas, f.bajadas, f.sinRegistro, f.horasExtra, f.horasExtraDomingo]
       nums.forEach((v, i) => {
-        const c = row.getCell(11 + i)
+        const c = row.getCell(12 + i)
         c.value = v
         c.alignment = { horizontal: "right" }
         c.border = thin
@@ -207,10 +220,57 @@ export async function generateAsistenciaReporteExcel(r: ReporteAsistencia): Prom
   }
 
   if (rn > 2) {
-    wd.autoFilter = { from: { row: 1, column: 1 }, to: { row: rn - 1, column: 18 } }
+    wd.autoFilter = { from: { row: 1, column: 1 }, to: { row: rn - 1, column: 19 } }
   }
 
-  // ═══════════════ Hoja 3: Sin obra ═══════════════
+  // ═══════════════ Hoja 3: Sin asistencia ═══════════════
+  // Pertenecen a una obra pero no se les capturó ni un día: a éstos hay que
+  // capturarles la semana, no asignarlos. Por eso van aparte de "Sin obra".
+  const wsa = wb.addWorksheet("Sin asistencia", { views: [{ state: "frozen", ySplit: 3 }] })
+  wsa.columns = [{ width: 36 }, { width: 24 }, { width: 44 }]
+
+  wsa.mergeCells("A1:C1")
+  const ha = wsa.getCell("A1")
+  ha.value = "Con obra, sin asistencia capturada"
+  ha.font = { bold: true, size: 13, color: { argb: "FFFFFFFF" } }
+  ha.fill = { type: "pattern", pattern: "solid", fgColor: { argb: AMBER } }
+  ha.alignment = { vertical: "middle", horizontal: "left", indent: 1 }
+  wsa.getRow(1).height = 22
+
+  wsa.mergeCells("A2:C2")
+  wsa.getCell("A2").value =
+    "Pertenecen a una obra pero no tienen ni un día registrado en toda la semana. " +
+    "No es que hayan faltado: es que no se capturó."
+  wsa.getCell("A2").font = { size: 10, italic: true, color: { argb: "FF64748B" } }
+
+  ;["Empleado", "Puesto", "Obra"].forEach((v, i) => {
+    const c = wsa.getCell(3, i + 1)
+    c.value = v
+    c.font = { bold: true, size: 10, color: { argb: "FF475569" } }
+    c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEAD_BG } }
+    c.border = thin
+  })
+
+  r.sinAsistencia.forEach((p, i) => {
+    const row = wsa.getRow(4 + i)
+    row.getCell(1).value = p.nombre
+    row.getCell(2).value = p.puesto ?? ""
+    row.getCell(3).value = p.obras
+    for (const col of [1, 2, 3]) {
+      row.getCell(col).border = thin
+      if (i % 2 === 1) {
+        row.getCell(col).fill = { type: "pattern", pattern: "solid", fgColor: { argb: ZEBRA } }
+      }
+    }
+  })
+
+  if (r.sinAsistencia.length === 0) {
+    wsa.getCell("A4").value =
+      "Ninguno: a todos los que están en una obra se les capturó al menos un día."
+    wsa.getCell("A4").font = { size: 10, color: { argb: "FF16A34A" } }
+  }
+
+  // ═══════════════ Hoja 4: Sin obra ═══════════════
   const wn = wb.addWorksheet("Sin obra", { views: [{ state: "frozen", ySplit: 3 }] })
   wn.columns = [{ width: 36 }, { width: 28 }]
 
