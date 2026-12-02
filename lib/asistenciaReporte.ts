@@ -40,6 +40,10 @@ export type FilaEmpleado = {
   nombre: string
   puesto: string | null
   rol: string | null
+  /* La asistencia es de la semana, pero su alta en la obra no la cubre: o se
+     dio de alta después y se capturó hacia atrás, o anduvo apoyando sin alta.
+     Se reporta igual — la asistencia es el hecho — pero se marca. */
+  altaFueraDeRango: boolean
   dias: DiaReporte[]
   asistencias: number
   faltas: number
@@ -69,6 +73,15 @@ export type SinObra = {
   puesto: string | null
 }
 
+/** Pertenece a una obra, pero no se le capturó ni un día en la semana. */
+export type SinAsistencia = {
+  employeeId: string
+  nombre: string
+  puesto: string | null
+  /** Obra(s) a las que pertenece, para saber a quién reclamarle la captura. */
+  obras: string
+}
+
 export type ReporteAsistencia = {
   weekStart: string
   weekEnd: string
@@ -76,9 +89,14 @@ export type ReporteAsistencia = {
   generadoPor: string
   fechas: { fecha: string; nombre: string; esDomingo: boolean }[]
   obras: ObraReporte[]
+  /* Dos situaciones distintas y se separan a propósito: a uno hay que
+     capturarle la semana, al otro hay que asignarlo a una obra. */
+  sinAsistencia: SinAsistencia[]
   sinObra: SinObra[]
   /** Exentos de asistencia (Administración) que se dejaron fuera de sinObra. */
   exentos: number
+  /** Cuántas filas entraron por asistencia sin un alta que cubra la semana. */
+  altasFueraDeRango: number
   totales: {
     trabajadores: number
     asistencias: number
@@ -160,32 +178,33 @@ export async function cargarReporteAsistencia(
 ): Promise<ReporteAsistencia> {
   const fechas = sumarDias(weekStart)
 
-  /* Obras vivas. Una obra completada ya liberó a su equipo, así que no tiene
-     asistencia que reportar en la semana. */
+  /* Todas las obras. No se filtran las completadas aquí: el reporte es de una
+     semana que YA pasó, y una obra que se cerró después sigue teniendo su
+     asistencia real de esa semana. Abajo se descarta la que no tuvo nada. */
   const { data: obrasData, error: errObras } = await supabase
     .from("obras")
     .select("id, name, code, status")
-    .not("status", "eq", "closed")
     .order("name")
   if (errObras) throw errObras
 
   const obras = (obrasData ?? []) as { id: string; name: string; code: string | null; status: string }[]
   const obraIds = obras.map((o) => o.id)
 
-  /* Asignaciones vigentes DURANTE la semana, no sólo hoy: alguien que salió
-     el miércoles sí trabajó parte de esta semana y debe aparecer. */
+  /* Todas las asignaciones de esas obras. El traslape con la semana se
+     decide abajo, porque el puesto (role_on_site) sirve aunque el alta no
+     cubra la semana. */
   const { data: asigData, error: errAsig } = await supabase
     .from("obra_assignments")
     .select("obra_id, employee_id, role_on_site, assigned_from, assigned_to")
     .in("obra_id", obraIds.length ? obraIds : ["00000000-0000-0000-0000-000000000000"])
-    .lte("assigned_from", weekEnd)
-    .or(`assigned_to.is.null,assigned_to.gte.${weekStart}`)
   if (errAsig) throw errAsig
 
   const asignaciones = (asigData ?? []) as {
     obra_id: string
     employee_id: string
     role_on_site: string | null
+    assigned_from: string | null
+    assigned_to: string | null
   }[]
 
   /* Sólo empleados ACTIVOS: a un dado de baja no se le reclama asistencia. */
@@ -242,14 +261,54 @@ export async function cargarReporteAsistencia(
   const conObra = new Set<string>()
   const obrasReporte: ObraReporte[] = []
 
+  /* Quién pertenece a cada obra en ESTA semana.
+   *
+   * No basta con las altas. assigned_from guarda cuándo se CREÓ el registro,
+   * no cuándo entró la persona: en la práctica se da de alta hoy y se captura
+   * la asistencia de semanas anteriores hacia atrás. También hay quien apoya
+   * en otra obra sin alta ahí. En los dos casos la asistencia existe, y la
+   * asistencia es justo lo que este reporte reporta.
+   *
+   * Entonces la plantilla es la UNIÓN de dos cosas: las altas que traslapan
+   * la semana, y cualquiera con asistencia registrada en esa obra esa semana.
+   */
+  type Miembro = { rol: string | null; porAsignacion: boolean }
+  const plantilla = new Map<string, Map<string, Miembro>>()
+  const rolDe = new Map<string, string | null>() // obra|emp -> puesto
+
+  const traslapa = (desde: string | null, hasta: string | null) =>
+    (!desde || desde <= weekEnd) && (!hasta || hasta >= weekStart)
+
+  for (const a of asignaciones) {
+    rolDe.set(`${a.obra_id}|${a.employee_id}`, a.role_on_site)
+    if (!traslapa(a.assigned_from, a.assigned_to)) continue
+    if (!plantilla.has(a.obra_id)) plantilla.set(a.obra_id, new Map())
+    plantilla.get(a.obra_id)!.set(a.employee_id, { rol: a.role_on_site, porAsignacion: true })
+  }
+
+  for (const a of asistencia) {
+    if (!a.obra_id || !a.employee_id) continue
+    if (!plantilla.has(a.obra_id)) plantilla.set(a.obra_id, new Map())
+    const m = plantilla.get(a.obra_id)!
+    if (m.has(a.employee_id)) continue // ya entró por su alta
+    m.set(a.employee_id, {
+      rol: rolDe.get(`${a.obra_id}|${a.employee_id}`) ?? null,
+      porAsignacion: false,
+    })
+  }
+
+  let altasFueraDeRango = 0
+
   for (const o of obras) {
-    const delObra = asignaciones.filter((a) => a.obra_id === o.id)
+    const miembros = plantilla.get(o.id)
     const filas: FilaEmpleado[] = []
 
-    for (const asig of delObra) {
-      const emp = empById.get(asig.employee_id)
+    for (const [employeeId, info] of miembros ?? []) {
+      const emp = empById.get(employeeId)
       if (!emp) continue // inactivo o borrado
       conObra.add(emp.id)
+      const asig = { employee_id: employeeId, role_on_site: info.rol }
+      if (!info.porAsignacion) altasFueraDeRango++
 
       const dias: DiaReporte[] = []
       let asistencias = 0, faltas = 0, medios = 0, justificadas = 0
@@ -286,6 +345,7 @@ export async function cargarReporteAsistencia(
         nombre: emp.full_name,
         puesto: emp.position_title,
         rol: asig.role_on_site,
+        altaFueraDeRango: !info.porAsignacion,
         dias,
         asistencias, faltas, medios, justificadas, bajadas, sinRegistro,
         horasExtra, horasExtraDomingo,
@@ -312,9 +372,60 @@ export async function cargarReporteAsistencia(
     })
   }
 
-  /* Los que no aparecieron en ninguna obra: activos, sin nada registrado.
-     Fuera los exentos de asistencia: su lugar no es la obra. */
-  const libres = empleados.filter((e) => !conObra.has(e.id))
+  /* Pertenece a una obra pero no tiene NI UN registro en toda la semana, en
+     ninguna obra. Se mide contra toda la semana y no contra su obra: quien
+     está en la obra A sin días pero trabajó la B completa no es una captura
+     faltante, y marcarlo sería ruido. Su renglón en la obra A ya muestra los
+     seis días vacíos, que es donde se ve. */
+  /* Reparto final de quien no quedó dentro de ninguna tabla de obra.
+   *
+   * La pertenencia aquí se mide con la obra a la que está asignado HOY, no
+   * con la que cubriera la semana del reporte. Es la misma razón de siempre:
+   * assigned_from guarda cuándo se creó el alta, no cuándo entró la persona,
+   * así que un alta del 1 de diciembre no significa que no perteneciera a la
+   * obra en noviembre. Clasificar por el traslape mandaba a "sin obra" a
+   * gente que sí tiene obra, nada más con el alta capturada tarde.
+   *
+   * Las tablas por obra SÍ siguen armándose por traslape más asistencia: un
+   * alta posterior no debe inyectar seis faltas falsas en una semana que ya
+   * pasó. Lo que cambia aquí es sólo en qué bloque cae la persona.
+   */
+  const obrasVivas = new Map(
+    obras.filter((o) => (o.status ?? "").toLowerCase() !== "closed").map((o) => [o.id, o]),
+  )
+  const hoyISO = new Date().toLocaleDateString("en-CA", { timeZone: "America/Mexico_City" })
+
+  const obraActualPorEmp = new Map<string, string[]>()
+  for (const a of asignaciones) {
+    const ob = obrasVivas.get(a.obra_id)
+    if (!ob) continue
+    if (a.assigned_to && a.assigned_to < hoyISO) continue // ya salió
+    const lista = obraActualPorEmp.get(a.employee_id) ?? []
+    const etiqueta = ob.code ? `${ob.code} · ${ob.name}` : ob.name
+    if (!lista.includes(etiqueta)) lista.push(etiqueta)
+    obraActualPorEmp.set(a.employee_id, lista)
+  }
+
+  /* Con obra pero sin un solo día capturado en toda la semana. Se mide
+     contra la semana completa y no contra una obra: quien está en la obra A
+     sin días pero trabajó la B completa no es una captura faltante. */
+  const conAlgunRegistro = new Set(asistencia.map((a) => a.employee_id))
+  const sinAsistencia: SinAsistencia[] = empleados
+    // Los exentos tampoco se reclaman aquí: no se les toma asistencia.
+    .filter((e) => !conAlgunRegistro.has(e.id) && obraActualPorEmp.has(e.id) && !exentosIds.has(e.id))
+    .map((e) => ({
+      employeeId: e.id,
+      nombre: e.full_name,
+      puesto: e.position_title,
+      obras: (obraActualPorEmp.get(e.id) ?? []).join("  ·  "),
+    }))
+    .sort((a, b) => a.nombre.localeCompare(b.nombre))
+
+  const yaListado = new Set(sinAsistencia.map((p) => p.employeeId))
+
+  const libres = empleados.filter(
+    (e) => !conObra.has(e.id) && !yaListado.has(e.id) && !obraActualPorEmp.has(e.id),
+  )
   const sinObra: SinObra[] = libres
     .filter((e) => !exentosIds.has(e.id))
     .map((e) => ({ employeeId: e.id, nombre: e.full_name, puesto: e.position_title }))
@@ -330,8 +441,10 @@ export async function cargarReporteAsistencia(
     generadoPor,
     fechas,
     obras: obrasReporte,
+    sinAsistencia,
     sinObra,
     exentos,
+    altasFueraDeRango,
     totales: {
       /* Personas distintas: quien está en dos obras aparece en los dos
          bloques, pero es una sola persona. Los días esperados sí van por

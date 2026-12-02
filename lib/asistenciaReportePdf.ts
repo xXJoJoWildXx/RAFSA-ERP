@@ -79,7 +79,10 @@ export function generateAsistenciaReportePdf(r: ReporteAsistencia): void {
        existe es el signo menos U+2212, que no se usa aquí. */
     doc.text(
       "A asistió   F falta   ½ medio día   J justificada   B bajada   · sin registro   — domingo, descanso pagado" +
-      "        Un día sin registro cuenta como falta, igual que en nómina.",
+      "        Un día sin registro cuenta como falta, igual que en nómina." +
+      (r.altasFueraDeRango > 0
+        ? "        * su alta en la obra no cubre esta semana; aparece por su asistencia."
+        : ""),
       M,
       pageH - 6,
     )
@@ -209,7 +212,10 @@ export function generateAsistenciaReportePdf(r: ReporteAsistencia): void {
     doc.setFont("helvetica", f.rol === "director_obra" ? "bold" : "normal")
     doc.setFontSize(7.6)
     doc.setTextColor(...INK)
-    doc.text(recortar(doc, f.nombre, W_EMP - 4), X_EMP + 2, y + 5.6)
+    /* Marca a quien entró por su asistencia y no por su alta: el dato es
+       real, pero el alta en la obra no cubre la semana. */
+    const marca = f.altaFueraDeRango ? " *" : ""
+    doc.text(recortar(doc, f.nombre, W_EMP - 4 - (marca ? 3 : 0)) + marca, X_EMP + 2, y + 5.6)
 
     doc.setFont("helvetica", "normal")
     doc.setFontSize(6.8)
@@ -313,34 +319,37 @@ export function generateAsistenciaReportePdf(r: ReporteAsistencia): void {
     y += 5
   }
 
-  // ── Activos sin obra ──
-  if (r.sinObra.length > 0) {
+  /* Dos bloques distintos al cierre, a propósito separados: al primero hay
+     que capturarle la semana, al segundo hay que asignarlo a una obra. Son
+     dos acciones diferentes y mezclarlos obliga a leer renglón por renglón
+     para saber cuál es cuál. */
+  type Pendiente = { nombre: string; puesto: string | null; nota?: string }
+
+  function bloqueLista(
+    titulo: string,
+    derecha: string,
+    explicacion: string,
+    color: RGB,
+    gente: Pendiente[],
+  ) {
+    if (gente.length === 0) return
     espacio(30)
 
-    doc.setFillColor(180, 83, 9)
+    doc.setFillColor(...color)
     doc.roundedRect(M, y, DER - M, 8, 1.2, 1.2, "F")
     doc.setTextColor(255, 255, 255)
     doc.setFont("helvetica", "bold")
     doc.setFontSize(9)
-    doc.text("Activos sin obra asignada", M + 3, y + 5.5)
+    doc.text(titulo, M + 3, y + 5.5)
     doc.setFont("helvetica", "normal")
     doc.setFontSize(7.5)
-    doc.text(
-      `${r.sinObra.length} ${r.sinObra.length === 1 ? "persona" : "personas"}  ·  sin registro de asistencia en la semana`,
-      DER - 3, y + 5.5, { align: "right" },
-    )
+    doc.text(derecha, DER - 3, y + 5.5, { align: "right" })
     y += 8
 
     doc.setTextColor(...MUTED)
     doc.setFont("helvetica", "normal")
     doc.setFontSize(7)
-    doc.text(
-      "Están dados de alta como activos pero no pertenecen a ninguna obra, así que no generan asistencia ni horas extra." +
-      (r.exentos > 0
-        ? `   No se incluyen ${r.exentos} de puesto exento de asistencia (Administración), que no van a obra.`
-        : ""),
-      M + 2, y + 4.5,
-    )
+    doc.text(explicacion, M + 2, y + 4.5)
     y += 7.5
 
     // Tres columnas: la lista suele ser larga y en una sola se iría de hojas.
@@ -348,30 +357,53 @@ export function generateAsistenciaReportePdf(r: ReporteAsistencia): void {
     const ancho = (DER - M) / cols
     const altoFila = 6
     let i = 0
-    while (i < r.sinObra.length) {
+    while (i < gente.length) {
       if (espacio(altoFila)) {
         doc.setTextColor(...MUTED)
         doc.setFont("helvetica", "bold")
         doc.setFontSize(8)
-        doc.text("Activos sin obra asignada (continúa)", M, y + 4)
+        doc.text(`${titulo} (continúa)`, M, y + 4)
         y += 7
       }
-      for (let c = 0; c < cols && i < r.sinObra.length; c++, i++) {
-        const p = r.sinObra[i]
+      for (let c = 0; c < cols && i < gente.length; c++, i++) {
+        const p = gente[i]
         const x = M + c * ancho
         doc.setFont("helvetica", "normal")
         doc.setFontSize(7.4)
         doc.setTextColor(...INK)
         doc.text(recortar(doc, p.nombre, ancho - 6), x + 2, y + 4.2)
-        if (p.puesto) {
+        const bajo = p.nota ?? p.puesto
+        if (bajo) {
           doc.setFontSize(6.2)
           doc.setTextColor(...MUTED)
-          doc.text(recortar(doc, p.puesto, ancho - 6), x + 2, y + 7.4)
+          doc.text(recortar(doc, bajo, ancho - 6), x + 2, y + 7.4)
         }
       }
       y += altoFila + 3
     }
+    y += 2
   }
+
+  // ── Con obra, pero sin un solo día capturado ──
+  bloqueLista(
+    "Con obra, sin asistencia capturada",
+    `${r.sinAsistencia.length} ${r.sinAsistencia.length === 1 ? "persona" : "personas"}  ·  falta capturarles la semana`,
+    "Pertenecen a una obra pero no tienen ni un día registrado en toda la semana. No es que hayan faltado: es que no se capturó.",
+    [180, 83, 9],
+    r.sinAsistencia.map((p) => ({ nombre: p.nombre, puesto: p.puesto, nota: p.obras })),
+  )
+
+  // ── Activos sin obra ──
+  bloqueLista(
+    "Activos sin obra asignada",
+    `${r.sinObra.length} ${r.sinObra.length === 1 ? "persona" : "personas"}  ·  no pertenecen a ninguna obra`,
+    "Están dados de alta como activos pero no pertenecen a ninguna obra, así que no generan asistencia ni horas extra." +
+      (r.exentos > 0
+        ? `   No se incluyen ${r.exentos} de puesto exento de asistencia (Administración), que no van a obra.`
+        : ""),
+    [71, 85, 105],
+    r.sinObra.map((p) => ({ nombre: p.nombre, puesto: p.puesto })),
+  )
 
   pie()
   doc.save(nombreArchivo(r, "pdf"))
