@@ -87,12 +87,15 @@ function toDateStr(d: Date) {
 }
 
 function isActiveAssignment(a: TeamMember) {
-  /* Un empleado dado de baja ya no es parte del equipo, aunque su asignación
-     se haya cerrado hoy mismo: el trigger de la base la cierra con la fecha
-     del día, y sin esta condición seguiría contando como activo hasta mañana. */
+  /* Un empleado dado de baja ya no es parte del equipo. */
   if ((a.employee_status || "").toLowerCase() !== "active") return false
   if (!a.assigned_to) return true
-  return a.assigned_to >= todayISO()
+  /* ESTRICTAMENTE posterior a hoy. Cerrar una asignación —por baja, por
+     transferencia o al completar la obra— le pone la fecha de HOY, y con
+     ">=" la persona seguía apareciendo en la obra el resto del día: la
+     transferencia se veía como si no hubiera funcionado. Una fecha futura
+     sí cuenta: es una salida programada y la persona sigue ahí. */
+  return a.assigned_to > todayISO()
 }
 
 /**
@@ -151,12 +154,26 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
   const { options: roleOptions, labelMap: roleLabelMap } = useRoleOptions()
   const normalizeRoleLabel = (v: string | null) => roleLabelFrom(roleLabelMap, v, "-")
 
+  /* Roles que SÍ van a obra.
+   *
+   * Los exentos de asistencia (Administración y los que se marquen así en el
+   * catálogo) no se asignan a ninguna obra: no se les toma asistencia ni
+   * entran en la nómina por obra. Antes salían en el selector y no mostraban
+   * ningún trabajador que elegir, que es un callejón sin salida.
+   *
+   * Se filtra por la bandera del catálogo, no por el nombre: marcar otro rol
+   * como exento lo saca de aquí solo. */
+  const rolesDeObra = useMemo(
+    () => roleOptions.filter((r) => !r.attendance_exempt),
+    [roleOptions],
+  )
+
   // Rol sugerido al agregar a alguien: el último del catálogo que no sea
   // director (por convención, el puesto más general de la lista).
   const defaultRoleCode = useMemo(() => {
-    const sinDirector = roleOptions.filter((r) => r.value !== "director_obra")
+    const sinDirector = rolesDeObra.filter((r) => r.value !== "director_obra")
     return sinDirector.length > 0 ? sinDirector[sinDirector.length - 1].value : ""
-  }, [roleOptions])
+  }, [rolesDeObra])
 
   // modal add
   const [addOpen, setAddOpen] = useState(false)
@@ -188,7 +205,9 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
   const [transferInfo, setTransferInfo] = useState<{
     employeeName: string
     fromObraName: string
-    assignmentIds: string[]
+    /* Se guarda también assigned_from: la salida no puede quedar antes del
+       alta, y hay altas con fecha futura. */
+    assignments: { id: string; assigned_from: string | null }[]
   } | null>(null)
 
   async function fetchMembers(silent = false) {
@@ -372,7 +391,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
     if (addForm.role_on_site !== "director_obra") {
       const { data: otherAssignments } = await supabase
         .from("obra_assignments")
-        .select("id, obra_id, obras(name)")
+        .select("id, obra_id, assigned_from, obras(name)")
         .eq("employee_id", addForm.employee_id)
         .neq("obra_id", obraId)
         .is("assigned_to", null)
@@ -386,7 +405,10 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
         setTransferInfo({
           employeeName: selectedEmp?.full_name ?? "este empleado",
           fromObraName: obraName,
-          assignmentIds: otherAssignments.map((a: any) => a.id),
+          assignments: otherAssignments.map((a: any) => ({
+            id: a.id,
+            assigned_from: a.assigned_from ?? null,
+          })),
         })
         setTransferConfirmOpen(true)
         setSavingAdd(false)
@@ -399,13 +421,17 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
 
     try {
       if (addForm.role_on_site === "director_obra" && replacingDirectorAssignmentId) {
-        const { error: delErr } = await supabase
-          .from("obra_assignments")
-          .delete()
-          .eq("id", replacingDirectorAssignmentId)
-        if (delErr) {
-          console.error("delete director error:", delErr)
-          setError("No se pudo reemplazar el Director de Obra.")
+        /* Se cierra, no se borra: mismo motivo que en cerrarAsignacion. Un
+           director foráneo con bajada ya usada no se podía borrar (409), y
+           además su paso por la obra es historial. */
+        const previo = members.find((m) => m.assignment_id === replacingDirectorAssignmentId)
+        const fallo = await cerrarAsignacion(
+          replacingDirectorAssignmentId,
+          previo?.assigned_from ?? null,
+        )
+        if (fallo) {
+          console.error("cerrar director anterior error:", fallo)
+          setError(`No se pudo reemplazar el Director de Obra: ${fallo}`)
           setSavingAdd(false)
           return
         }
@@ -454,14 +480,43 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
     }
   }
 
+  /**
+   * Saca a alguien de la obra cerrando su asignación, sin borrar la fila.
+   *
+   * Antes se borraba, y eso fallaba con 409: obra_assignments cae en cascada
+   * sobre bajada_notifications, y un bajada_ticket ya usado apunta a esa
+   * notificación con una llave sin cascada. Al foráneo que ya bajó no se le
+   * podía borrar la asignación nunca.
+   *
+   * Pero además borrar estaba mal de origen: estas filas SON el historial.
+   * De ellas salen las obras del perfil del empleado, el equipo que conserva
+   * una obra completada y la plantilla del reporte de asistencias. Cerrarlas
+   * saca a la persona de la obra y conserva por dónde pasó.
+   *
+   * La fecha de salida nunca queda antes del alta: a quien se agregó y se
+   * quitó el mismo día le queda un rango de un día, no uno invertido.
+   */
+  async function cerrarAsignacion(
+    assignmentId: string,
+    assignedFrom: string | null,
+  ): Promise<string | null> {
+    const hoy = todayISO()
+    const salida = assignedFrom && assignedFrom > hoy ? assignedFrom : hoy
+    const { error } = await supabase
+      .from("obra_assignments")
+      .update({ assigned_to: salida })
+      .eq("id", assignmentId)
+    return error ? (error.message || "Error desconocido") : null
+  }
+
   async function handleRemoveMember(member: TeamMember) {
     const ok = window.confirm(`Quitar a "${member.full_name}" de esta obra?`)
     if (!ok) return
 
-    const { error } = await supabase.from("obra_assignments").delete().eq("id", member.assignment_id)
-    if (error) {
-      console.error("delete obra_assignments error:", error)
-      setError("No se pudo quitar el miembro.")
+    const fallo = await cerrarAsignacion(member.assignment_id, member.assigned_from ?? null)
+    if (fallo) {
+      console.error("cerrar asignacion error:", fallo)
+      setError(`No se pudo quitar el miembro: ${fallo}`)
       return
     }
 
@@ -629,14 +684,11 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
     setError(null)
 
     try {
-      for (const assignmentId of transferInfo.assignmentIds) {
-        const { error: delErr } = await supabase
-          .from("obra_assignments")
-          .delete()
-          .eq("id", assignmentId)
-        if (delErr) {
-          console.error("delete transfer assignment error:", delErr)
-          setError("No se pudo eliminar la asignacion anterior del empleado.")
+      for (const a of transferInfo.assignments) {
+        const fallo = await cerrarAsignacion(a.id, a.assigned_from)
+        if (fallo) {
+          console.error("cerrar asignacion anterior error:", fallo)
+          setError(`No se pudo cerrar su asignación anterior: ${fallo}`)
           setSavingTransfer(false)
           return
         }
@@ -1060,7 +1112,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
               </SelectTrigger>
               <SelectContent className={selectContentCls}>
                 <SelectItem value="all">Todos</SelectItem>
-                {roleOptions.map((r) => (
+                {rolesDeObra.map((r) => (
                   <SelectItem key={r.value} value={r.value}>
                     {r.label}
                   </SelectItem>
@@ -1137,10 +1189,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                   {filtered.map((m) => (
                     <TableRow key={m.assignment_id} className="border-slate-700/40 hover:bg-slate-800/40">
                       <TableCell>
-                        <div className="space-y-0.5">
-                          <p className="font-medium text-slate-200">{m.full_name}</p>
-                          <p className="text-xs text-slate-600 font-mono">{m.employee_id}</p>
-                        </div>
+                        <p className="font-medium text-slate-200">{m.full_name}</p>
                       </TableCell>
 
                       <TableCell>
@@ -1391,7 +1440,7 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className={selectContentCls}>
-                    {roleOptions.filter((r) => r.value !== "director_obra").map((r) => (
+                    {rolesDeObra.filter((r) => r.value !== "director_obra").map((r) => (
                       <SelectItem key={r.value} value={r.value}>
                         {r.label}
                       </SelectItem>

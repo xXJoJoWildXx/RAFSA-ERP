@@ -1219,7 +1219,10 @@ export function ObraDetailScreen({ allowed }: { allowed: UserRoleScreen[] }) {
       const emp = Array.isArray(a.employees) ? a.employees[0] : a.employees
       const estatus = (emp?.status ?? "active").toLowerCase()
       if (estatus !== "active") return false
-      return !a.assigned_to || a.assigned_to >= today
+      /* Estrictamente posterior a hoy, igual que isActiveAssignment en el
+         tab de Equipo: cerrar una asignación le pone la fecha de hoy, y con
+         ">=" la persona seguía contando el resto del día. */
+      return !a.assigned_to || a.assigned_to > today
     })
     setTeamSize(activeAssignments.length)
 

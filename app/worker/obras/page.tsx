@@ -84,7 +84,7 @@ export default function WorkerObrasPage() {
         .from("obra_assignments")
         .select("obra_id")
         .eq("employee_id", employee.id)
-        .or(`assigned_to.is.null,assigned_to.gte.${hoyISO}`)
+        .or(`assigned_to.is.null,assigned_to.gt.${hoyISO}`)
 
       if (!assignments || assignments.length === 0) {
         setLoading(false)
