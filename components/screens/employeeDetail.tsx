@@ -5184,9 +5184,6 @@ export function EmployeeDetailScreen({ allowed }: { allowed: UserRoleScreen[] })
                                     </Badge>
                                   )}
                                 </div>
-                                <p className="text-xs text-slate-500 mt-1">
-                                  ID: {project.obraId}
-                                </p>
                               </div>
                             </div>
                           </div>
