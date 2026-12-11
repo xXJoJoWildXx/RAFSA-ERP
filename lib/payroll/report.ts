@@ -3,6 +3,7 @@
 // Columnas: Código · Empleado · Cuenta bancaria · Sueldo total · A depositar (fiscal) · Efectivo.
 
 import { jsPDF } from "jspdf"
+import { efectivoAPagar, sinEfectivo, SIN_EFECTIVO, separarSinFiscal } from "./efectivo"
 import type { ReconResult, ReconLine } from "./types"
 
 function money(n: number | null | undefined): string {
@@ -28,9 +29,13 @@ export function generatePayrollReportPdf(result: ReconResult): void {
   const muted: [number, number, number] = [100, 116, 139]
   const line: [number, number, number] = [210, 216, 224]
 
+  /* En aguinaldo, quien no viene en el documento fiscal no entra en la
+     corrida: va en su propia tabla al final y no suma en ningún total. */
+  const { dentro: enCorrida, fuera: sinFiscal } = separarSinFiscal(result.lines, result.kind)
+
   // Agrupar por obra (obra ERP o departamento del reporte)
   const groups = new Map<string, ReconLine[]>()
-  for (const l of result.lines) {
+  for (const l of enCorrida) {
     const key = l.obra_names_erp[0] || l.departamento_raw || "Sin clasificar"
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(l)
@@ -186,17 +191,28 @@ export function generatePayrollReportPdf(result: ReconResult): void {
       doc.text(r.real_total != null ? money(r.real_total) : "pend.", cols[4].x + cols[4].w, y, { align: "right" })
       doc.text(money(r.fiscal_neto), cols[5].x + cols[5].w, y, { align: "right" })
       doc.setFont("helvetica", "bold")
-      doc.text(
-        r.real_total != null ? money(r.efectivo) : "—",
-        cols[6].x + cols[6].w,
-        y,
-        { align: "right" },
-      )
+      if (sinEfectivo(r)) {
+        /* El depósito fiscal cubrió el sueldo real: no hay efectivo que
+           entregar. Se escribe en rojo en lugar del importe negativo, que
+           daría a entender que a esa persona se le descuenta algo. */
+        doc.setTextColor(185, 28, 28)
+        doc.setFontSize(7.5)
+        doc.text(SIN_EFECTIVO, cols[6].x + cols[6].w, y, { align: "right" })
+        doc.setFontSize(8.5)
+        doc.setTextColor(...ink)
+      } else {
+        doc.text(
+          r.real_total != null ? money(r.efectivo) : "—",
+          cols[6].x + cols[6].w,
+          y,
+          { align: "right" },
+        )
+      }
       doc.setFont("helvetica", "normal")
 
       gReal += r.real_total ?? 0
       gFiscal += r.fiscal_neto ?? 0
-      if (r.real_total != null) gEfectivo += r.efectivo ?? 0
+      gEfectivo += efectivoAPagar(r)
       y += altoFila
       i++
     }
@@ -212,6 +228,46 @@ export function generatePayrollReportPdf(result: ReconResult): void {
     doc.text(money(gEfectivo), cols[6].x + cols[6].w, y + 3, { align: "right" })
     doc.setFont("helvetica", "normal")
     y += 12
+  }
+
+  // ── Sin fiscal: se informan, no se pagan ──
+  if (sinFiscal.length > 0) {
+    if (y > pageH - 50) { doc.addPage(); header() }
+
+    doc.setFillColor(180, 83, 9)
+    doc.roundedRect(margin, y, tableRight - margin, 9, 1, 1, "F")
+    doc.setTextColor(255, 255, 255)
+    doc.setFont("helvetica", "bold")
+    doc.setFontSize(9)
+    doc.text("SIN FISCAL", cols[0].x + 2, y + 6)
+    doc.setFont("helvetica", "normal")
+    doc.setFontSize(7.5)
+    doc.text(
+      "No vienen en el documento fiscal - no se pagan en esta corrida y no suman al total",
+      tableRight - 2, y + 6, { align: "right" },
+    )
+    y += 13
+
+    doc.setTextColor(...ink)
+    for (const r of sinFiscal) {
+      if (y > pageH - 20) { doc.addPage(); header() }
+      doc.setFont("helvetica", "normal")
+      doc.setFontSize(8.5)
+      doc.text(r.codigo || "-", cols[0].x, y)
+      doc.text(
+        doc.splitTextToSize(r.employee_name_erp || r.employee_name_raw || "-", cols[1].w - 2)[0] ||
+          "-",
+        cols[1].x, y,
+      )
+      doc.setTextColor(...muted)
+      doc.text(
+        r.real_total != null ? money(r.real_total) : "-",
+        cols[4].x + cols[4].w, y, { align: "right" },
+      )
+      doc.setTextColor(...ink)
+      y += 6
+    }
+    y += 6
   }
 
   // Totales generales

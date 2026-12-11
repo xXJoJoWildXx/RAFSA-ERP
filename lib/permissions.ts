@@ -31,6 +31,8 @@ export type Capability =
   /** Descargar el reporte de órdenes del periodo: gasto por obra y consumo
    *  de artículos. Es información de costos, no de operación de almacén. */
   | "inventory.orders.report"
+  /** Registrar el pago de órdenes de inventario. Admin y Administración. */
+  | "inventory.orders.pay"
   // ── Estado de cuenta ──
   /** Borrar pagos y movimientos registrados en meses anteriores.
    *  Sin esta capacidad, sólo se puede tocar lo registrado este mes. */
@@ -106,8 +108,9 @@ const DENEGADAS: Record<AppRole, Capability[]> = {
     "nomina.aguinaldo.apply",
     "nomina.corridas.delete",
     "finanzas.view",
-    // Surte las órdenes; el gasto por obra es información de oficina
+    // Surte las órdenes; el gasto por obra y su pago son de oficina
     "inventory.orders.report",
+    "inventory.orders.pay",
     "obras.delete",
     "empresas.delete",
     "payments.delete.anyMonth",
@@ -142,6 +145,7 @@ const DENEGADAS: Record<AppRole, Capability[]> = {
     "inventory.orders.create",
     "inventory.orders.delete",
     "inventory.orders.report",
+    "inventory.orders.pay",
     "projects.view",
     "employees.view",
     "nomina.view",

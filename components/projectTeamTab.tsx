@@ -127,6 +127,9 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
       ? `${obraCodigo} · ${obraNombre}`
       : obraNombre
     : null
+  /* En el aviso de transferencia el folio del contrato no aporta: lo que
+     importa es de qué obra a qué obra se movió la persona. */
+  const obraSoloNombre = obraNombre
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -714,8 +717,8 @@ export function ProjectTeamTab({ obraId, obraInfo, allowManage = true, onTeamCha
       logActivity({
         event_type: "team.member_added",
         entity_type: "team",
-        entity_label: obraLabel
-          ? `${transferInfo.employeeName} · ${transferInfo.fromObraName} → ${obraLabel}`
+        entity_label: obraSoloNombre
+          ? `${transferInfo.employeeName} · ${transferInfo.fromObraName} → ${obraSoloNombre}`
           : transferInfo.employeeName,
         metadata: {
           obra_id: obraId,

@@ -53,6 +53,9 @@ export type ReconLine = {
   /** Vacaciones pagadas en esta corrida. real_total y efectivo YA la incluyen;
    *  esto es el desglose para el documento y para la base. */
   vacaciones?: VacacionesEnNomina | null
+  /** Horas extra que NO se pagaron por venir repetidas el mismo día en otra
+   *  obra. Es un aviso para la pantalla: el total ya viene sin ellas. */
+  horas_espejeadas?: number | null
 }
 
 /** Desglose del pago de vacaciones agregado a un renglón de la nómina. */

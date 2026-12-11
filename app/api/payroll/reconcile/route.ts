@@ -15,6 +15,7 @@ import { parseContpaqi, normalizeCode } from "@/lib/payroll/contpaqi"
 import { getWorkDatesFromWeekStart } from "@/lib/payroll/weeks"
 import { sueldoPorFaltas } from "@/lib/payroll/sueldo"
 import { horasExtraDeLaSemana } from "@/lib/payroll/asistencia"
+import { sumarEfectivo } from "@/lib/payroll/efectivo"
 import type { ReconLine, ReconResult, ReconStatus } from "@/lib/payroll/types"
 
 export const runtime = "nodejs"
@@ -28,7 +29,14 @@ const admin = createClient(
 
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-type RealInfo = { total: number; obras: Set<string>; daysAbsent: number }
+type RealInfo = {
+  total: number
+  obras: Set<string>
+  daysAbsent: number
+  /** Horas descartadas por venir repetidas el mismo día en otra obra. */
+  horasEspejeadas: number
+  diasEspejeados: string[]
+}
 
 export async function POST(req: Request) {
   try {
@@ -175,7 +183,7 @@ export async function POST(req: Request) {
         const otCost = Number(emp.overtime_hour_cost) || 0
         const hours = exemptOtHours.get(empId) || 0
         const total = round2(realSalary + round2(hours * otCost))
-        return { total, obras: new Set<string>(), daysAbsent: 0 }
+        return { total, obras: new Set<string>(), daysAbsent: 0, horasEspejeadas: 0, diasEspejeados: [] }
       }
 
       const recs = attByEmp.get(empId)
@@ -189,9 +197,13 @@ export async function POST(req: Request) {
       let daysAbsent = 0
       const obras = new Set<string>()
 
-      // Horas extra de los SIETE días: el domingo no cuenta asistencia ni
-      // falta, pero quien trabaja ese día cobra la jornada como extra.
-      const overtimeHours = horasExtraDeLaSemana(recs)
+      /* Horas extra de los SIETE días: el domingo no cuenta asistencia ni
+         falta, pero quien trabaja ese día cobra la jornada como extra.
+         Aquí sí se agregan varias obras, así que el helper descarta las
+         horas espejeadas: las mismas horas capturadas en dos obras el mismo
+         día son unas solas, no el doble. */
+      const he = horasExtraDeLaSemana(recs)
+      const overtimeHours = he.horas
 
       // Las obras salen de todos los registros de la semana, domingo incluido:
       // si sólo trabajó el domingo, esa obra igual debe aparecer en su renglón.
@@ -220,7 +232,11 @@ export async function POST(req: Request) {
       const salaryPaid = sueldoPorFaltas(realSalary, daysAbsent)
       const overtimePay = round2(overtimeHours * otCost)
       const total = round2(salaryPaid + bonus + viatics + overtimePay)
-      return { total, obras, daysAbsent }
+      return {
+        total, obras, daysAbsent,
+        horasEspejeadas: he.espejeadas,
+        diasEspejeados: he.diasEspejeados,
+      }
     }
 
     // Cache de cálculo por empleado
@@ -256,7 +272,11 @@ export async function POST(req: Request) {
           account_number: emp.account_number,
           interbank_clabe: emp.interbank_clabe,
           match_status: status,
-          flags: real ? [] : ["sin_asistencia"],
+          flags: [
+            ...(real ? [] : ["sin_asistencia"]),
+            ...(real && real.horasEspejeadas > 0 ? ["horas_espejeadas"] : []),
+          ],
+          horas_espejeadas: real?.horasEspejeadas || null,
         })
       } else {
         lines.push({
@@ -333,9 +353,9 @@ export async function POST(req: Request) {
     const totals = {
       real: round2(lines.reduce((s, l) => s + (l.real_total ?? 0), 0)),
       fiscal: round2(lines.reduce((s, l) => s + (l.fiscal_neto ?? 0), 0)),
-      efectivo: round2(
-        lines.filter((l) => l.real_total != null).reduce((s, l) => s + (l.efectivo ?? 0), 0),
-      ),
+      /* Sólo los efectivos que de verdad se entregan. Un fiscal mayor al
+         real no es un descuento: esa persona simplemente no lleva efectivo. */
+      efectivo: sumarEfectivo(lines),
     }
     const counts = {
       total: lines.length,

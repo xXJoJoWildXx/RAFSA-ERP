@@ -10,6 +10,7 @@
 // Devuelve un PREVIEW (no guarda nada todavía), igual que /reconcile.
 
 import { NextResponse } from "next/server"
+import { sumarEfectivo, separarSinFiscal } from "@/lib/payroll/efectivo"
 import { createClient } from "@supabase/supabase-js"
 import { parseContpaqi, normalizeCode } from "@/lib/payroll/contpaqi"
 import type { ReconLine, ReconResult, ReconStatus } from "@/lib/payroll/types"
@@ -170,7 +171,10 @@ export async function POST(req: Request) {
         obra_names_erp: [],
         real_total: round2(real),
         fiscal_neto: 0,
-        efectivo: round2(real),
+        /* No viene en el documento fiscal: no se paga en esta corrida. Se
+           conserva su aguinaldo para poder listarlo, pero el efectivo va en
+           cero porque por aquí no se le entrega nada. */
+        efectivo: 0,
         bank_name: e.bank_name,
         account_number: e.account_number,
         interbank_clabe: e.interbank_clabe,
@@ -180,12 +184,17 @@ export async function POST(req: Request) {
     }
 
     // ── 7) Totales y conteos ──
+    /* Los "sin fiscal" quedan fuera de la corrida: se informan al final,
+       pero no suman en ningún total. La corrida de aguinaldo es contra el
+       documento de la contadora, y quien no viene en él no se paga aquí. */
+    const { dentro } = separarSinFiscal(lines, "aguinaldo")
+
     const totals = {
-      real: round2(lines.reduce((s, l) => s + (l.real_total ?? 0), 0)),
-      fiscal: round2(lines.reduce((s, l) => s + (l.fiscal_neto ?? 0), 0)),
-      efectivo: round2(
-        lines.filter((l) => l.real_total != null).reduce((s, l) => s + (l.efectivo ?? 0), 0),
-      ),
+      real: round2(dentro.reduce((s, l) => s + (l.real_total ?? 0), 0)),
+      fiscal: round2(dentro.reduce((s, l) => s + (l.fiscal_neto ?? 0), 0)),
+      /* Sólo los efectivos que de verdad se entregan. Un fiscal mayor al
+         real no es un descuento: esa persona simplemente no lleva efectivo. */
+      efectivo: sumarEfectivo(dentro),
     }
 
     const counts = {
