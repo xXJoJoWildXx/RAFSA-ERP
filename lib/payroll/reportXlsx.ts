@@ -5,6 +5,7 @@
 // Columnas: Código · Empleado · Banco · Cuenta · Sueldo total · A depositar (fiscal) · Efectivo.
 
 import type { ReconResult, ReconLine, ReconStatus } from "./types"
+import { efectivoAPagar, sinEfectivo, SIN_EFECTIVO, separarSinFiscal } from "./efectivo"
 
 const MONEY_FMT = '"$"#,##0.00'
 const BRAND = "FF0174BD"
@@ -49,9 +50,13 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
     bottom: { style: "thin", color: { argb: BORDER } },
   }
 
+  /* En aguinaldo, quien no viene en el documento fiscal no entra en la
+     corrida: va en su propio bloque al final y no suma en ningún total. */
+  const { dentro: enCorrida, fuera: sinFiscal } = separarSinFiscal(result.lines, result.kind)
+
   // ── Agrupar por obra (obra ERP o departamento del reporte) ──
   const groups = new Map<string, ReconLine[]>()
-  for (const l of result.lines) {
+  for (const l of enCorrida) {
     const key = l.obra_names_erp[0] || l.departamento_raw || "Sin clasificar"
     if (!groups.has(key)) groups.set(key, [])
     groups.get(key)!.push(l)
@@ -155,9 +160,19 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
       fiscalCell.alignment = { horizontal: "right" }
       // Efectivo
       const efCell = row.getCell(7)
-      if (l.real_total != null) { efCell.value = money(l.efectivo); efCell.numFmt = MONEY_FMT }
-      else { efCell.value = "—" }
-      efCell.font = { bold: true }
+      if (l.real_total == null) {
+        efCell.value = "—"
+        efCell.font = { bold: true }
+      } else if (sinEfectivo(l)) {
+        /* El fiscal cubrió el sueldo real: no hay efectivo que entregar.
+           Texto en rojo, no un importe negativo que parezca descuento. */
+        efCell.value = SIN_EFECTIVO
+        efCell.font = { bold: true, color: { argb: "FFB91C1C" } }
+      } else {
+        efCell.value = money(l.efectivo)
+        efCell.numFmt = MONEY_FMT
+        efCell.font = { bold: true }
+      }
       efCell.alignment = { horizontal: "right" }
 
       if (idx % 2 === 1) {
@@ -169,7 +184,7 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
 
       gReal += l.real_total ?? 0
       gFiscal += l.fiscal_neto ?? 0
-      if (l.real_total != null) gEfectivo += l.efectivo ?? 0
+      gEfectivo += efectivoAPagar(l)
       r++
     })
 
@@ -189,6 +204,33 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
       subRow.getCell(c).border = { top: { style: "thin", color: { argb: BORDER } } }
     }
     r += 2 // fila en blanco entre grupos
+  }
+
+  // ── Sin fiscal: se informan, no se pagan ──
+  if (sinFiscal.length > 0) {
+    ws.mergeCells(`A${r}:G${r}`)
+    const sfHead = ws.getCell(`A${r}`)
+    sfHead.value = `SIN FISCAL  ·  ${sinFiscal.length}  ·  no vienen en el documento fiscal, no se pagan en esta corrida y no suman al total`
+    sfHead.font = { bold: true, size: 11, color: { argb: "FFFFFFFF" } }
+    sfHead.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFB45309" } }
+    sfHead.alignment = { horizontal: "left", indent: 1, vertical: "middle" }
+    ws.getRow(r).height = 20
+    r++
+
+    for (const l of sinFiscal) {
+      const row = ws.getRow(r)
+      row.getCell(1).value = l.codigo ?? "—"
+      row.getCell(2).value = l.employee_name_erp || l.employee_name_raw || "—"
+      row.getCell(3).value = l.bank_name ?? "—"
+      row.getCell(4).value = l.account_number || l.interbank_clabe || "—"
+      const rc = row.getCell(5)
+      if (l.real_total != null) { rc.value = Number(l.real_total); rc.numFmt = MONEY_FMT }
+      else rc.value = "—"
+      rc.alignment = { horizontal: "right" }
+      row.font = { ...(row.font || {}), size: 10, color: { argb: "FF78716C" } }
+      r++
+    }
+    r += 1
   }
 
   // Total general
@@ -268,7 +310,15 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
       fc.numFmt = MONEY_FMT
       fc.alignment = { horizontal: "right" }
       const ec = row.getCell(8)
-      if (l.real_total != null) { ec.value = Number(l.efectivo); ec.numFmt = MONEY_FMT } else { ec.value = "—" }
+      if (l.real_total == null) {
+        ec.value = "—"
+      } else if (sinEfectivo(l)) {
+        ec.value = SIN_EFECTIVO
+        ec.font = { color: { argb: "FFB91C1C" } }
+      } else {
+        ec.value = Number(l.efectivo)
+        ec.numFmt = MONEY_FMT
+      }
       ec.alignment = { horizontal: "right" }
       row.getCell(9).value = STATUS_LABEL[l.match_status] ?? l.match_status
 
@@ -289,7 +339,7 @@ export async function generatePayrollReportXlsx(result: ReconResult): Promise<vo
 
       tReal += l.real_total ?? 0
       tFiscal += l.fiscal_neto ?? 0
-      if (l.real_total != null) tEfectivo += l.efectivo ?? 0
+      tEfectivo += efectivoAPagar(l)
       dr++
     }
   }

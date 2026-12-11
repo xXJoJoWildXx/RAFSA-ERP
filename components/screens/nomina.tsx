@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { PayrollVacacionesModal } from "@/components/payrollVacacionesModal"
 import { BotonesDescarga } from "@/components/botonesDescarga"
 import { redondear } from "@/lib/payroll/vacaciones"
+import { sumarEfectivo, sinEfectivo, SIN_EFECTIVO, separarSinFiscal } from "@/lib/payroll/efectivo"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -227,11 +228,7 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
         totals: {
           real: redondear(lines.reduce((acc, l) => acc + (l.real_total ?? 0), 0)),
           fiscal: prev.totals.fiscal,
-          efectivo: redondear(
-            lines
-              .filter((l) => l.real_total != null)
-              .reduce((acc, l) => acc + (l.efectivo ?? 0), 0),
-          ),
+          efectivo: sumarEfectivo(lines),
         },
       }
     })
@@ -257,11 +254,7 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
         totals: {
           real: redondear(lines.reduce((acc, l) => acc + (l.real_total ?? 0), 0)),
           fiscal: prev.totals.fiscal,
-          efectivo: redondear(
-            lines
-              .filter((l) => l.real_total != null)
-              .reduce((acc, l) => acc + (l.efectivo ?? 0), 0),
-          ),
+          efectivo: sumarEfectivo(lines),
         },
       }
     })
@@ -424,7 +417,12 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
       totals: {
         real: Number(run.total_real) || 0,
         fiscal: Number(run.total_fiscal) || 0,
-        efectivo: Number(run.total_efectivo) || 0,
+        /* Se recalcula desde los renglones en vez de leer total_efectivo.
+           Los subtotales por obra del documento se calculan así, y las
+           corridas guardadas antes de este cambio traen el total viejo, con
+           los negativos restados: tomarlo tal cual dejaría un documento
+           cuyo total general no cuadra con la suma de sus propios grupos. */
+        efectivo: sumarEfectivo(lines),
       },
       counts: { total: lines.length, matched: 0, unmatched: 0, sin_asistencia: 0, sin_fiscal: 0, sin_aguinaldo: 0 },
       lines,
@@ -433,16 +431,22 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
     else generatePayrollReportPdf(asResult)
   }
 
+  /* En aguinaldo, quien no viene en el documento fiscal no entra en la
+     corrida: se lista aparte al final y no suma. En nómina no aplica. */
+  const { dentro: lineasEnCorrida, fuera: lineasSinFiscal } = useMemo(
+    () => separarSinFiscal(result?.lines ?? [], result?.kind),
+    [result],
+  )
+
   const groups = useMemo(() => {
-    if (!result) return []
     const map = new Map<string, ReconLine[]>()
-    for (const l of result.lines) {
+    for (const l of lineasEnCorrida) {
       const key = l.obra_names_erp[0] || l.departamento_raw || "Sin clasificar"
       if (!map.has(key)) map.set(key, [])
       map.get(key)!.push(l)
     }
     return Array.from(map.entries())
-  }, [result])
+  }, [lineasEnCorrida])
 
   const cuadre =
     result?.fiscal_total_neto != null
@@ -724,7 +728,8 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
                 {groups.map(([groupName, rows]) => {
                   const gReal = rows.reduce((s, r) => s + (r.real_total ?? 0), 0)
                   const gFiscal = rows.reduce((s, r) => s + (r.fiscal_neto ?? 0), 0)
-                  const gEfectivo = rows.filter((r) => r.real_total != null).reduce((s, r) => s + (r.efectivo ?? 0), 0)
+                  // Un fiscal mayor al real no resta: esa persona no lleva efectivo.
+                  const gEfectivo = sumarEfectivo(rows)
                   return (
                     <div key={groupName} className="rounded-2xl border border-slate-700/60 bg-slate-800 overflow-hidden">
                       <div className="flex items-center justify-between px-5 py-3 border-b border-slate-700/60 bg-slate-900/40">
@@ -770,6 +775,13 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
                                   {r.real_total != null ? fmtCurrency(r.real_total) : <span className="text-amber-400">pendiente</span>}
                                   {/* Un sueldo más alto de lo normal necesita
                                       explicación en la misma línea. */}
+                                  {/* Descontar horas en silencio sería peor
+                                      que no descontarlas: aquí se dice. */}
+                                  {(r.horas_espejeadas ?? 0) > 0 && (
+                                    <span className="block text-[11px] text-amber-400">
+                                      no incluye {r.horas_espejeadas} h extra repetidas en otra obra
+                                    </span>
+                                  )}
                                   {r.vacaciones && (
                                     <span className="block text-[11px] text-[#4da8e8]">
                                       incluye {r.vacaciones.dias} días de vacaciones + prima:{" "}
@@ -789,10 +801,17 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
                                 </TableCell>
                                 <TableCell className="text-right text-sm text-sky-300">{fmtCurrency(r.fiscal_neto)}</TableCell>
                                 <TableCell className="text-right text-sm font-semibold">
-                                  {r.real_total != null ? (
-                                    <span className={r.efectivo < 0 ? "text-red-400" : "text-emerald-400"}>{fmtCurrency(r.efectivo)}</span>
-                                  ) : (
+                                  {r.real_total == null ? (
                                     <span className="text-slate-600">—</span>
+                                  ) : sinEfectivo(r) ? (
+                                    /* El depósito fiscal cubrió el sueldo: no hay
+                                       efectivo que entregar. Un importe negativo
+                                       aquí daría a entender que se le descuenta. */
+                                    <span className="text-red-400" title="El depósito fiscal supera al sueldo real">
+                                      {SIN_EFECTIVO}
+                                    </span>
+                                  ) : (
+                                    <span className="text-emerald-400">{fmtCurrency(r.efectivo)}</span>
                                   )}
                                 </TableCell>
                                 <TableCell className="text-slate-400 text-xs">
@@ -830,6 +849,56 @@ export function NominaScreen({ allowed }: { allowed: UserRoleScreen[] }) {
                     </div>
                   )
                 })}
+
+                {/* ── Sin fiscal ──
+                    Van al final y aparte porque NO entran en la corrida: no
+                    vienen en el documento de la contadora, así que por aquí
+                    no se les paga nada y no suman en ningún total. Se listan
+                    para que se vea a quién falta incluir. */}
+                {lineasSinFiscal.length > 0 && (
+                  <div className="rounded-2xl border border-amber-500/30 bg-slate-800 overflow-hidden">
+                    <div className="flex items-center justify-between px-5 py-3 border-b border-amber-500/25 bg-amber-500/10">
+                      <div className="flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                        <span className="font-semibold text-amber-300">Sin fiscal</span>
+                        <span className="text-xs text-amber-400/70">({lineasSinFiscal.length})</span>
+                      </div>
+                      <span className="text-xs text-amber-400/80">
+                        No vienen en el documento fiscal · no se pagan en esta corrida
+                      </span>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow className="border-slate-700 hover:bg-transparent">
+                            <TableHead className="text-slate-400 text-xs">Código</TableHead>
+                            <TableHead className="text-slate-400 text-xs">Empleado</TableHead>
+                            <TableHead className="text-slate-400 text-xs text-right">
+                              {esAguinaldo ? "Aguinaldo en expediente" : "Sueldo real"}
+                            </TableHead>
+                            <TableHead className="text-slate-400 text-xs">Cuenta</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {lineasSinFiscal.map((r, i) => (
+                            <TableRow key={`sf-${r.employee_id ?? r.codigo ?? i}`} className="border-slate-700/50 hover:bg-slate-700/20">
+                              <TableCell className="text-slate-400 text-sm font-mono">{r.codigo || "—"}</TableCell>
+                              <TableCell className="text-slate-200 text-sm">
+                                {r.employee_name_erp || r.employee_name_raw || "—"}
+                              </TableCell>
+                              <TableCell className="text-right text-sm text-slate-400">
+                                {r.real_total != null ? fmtCurrency(r.real_total) : "—"}
+                              </TableCell>
+                              <TableCell className="text-slate-400 text-xs">
+                                {r.account_number || r.interbank_clabe || "—"}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

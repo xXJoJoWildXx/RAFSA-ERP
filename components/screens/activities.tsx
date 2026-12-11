@@ -6,7 +6,7 @@ import { useState, useEffect, useCallback } from "react"
 import { AdminLayout } from "@/components/admin-layout"
 import { RoleGuard } from "@/lib/role-guard"
 import { supabase } from "@/lib/supabaseClient"
-import { formatEventType, entityBadgeClass, timeAgo } from "@/lib/activityLog"
+import { formatEventType, tiposDeEventoQueCoinciden, entityBadgeClass, timeAgo } from "@/lib/activityLog"
 import { Activity, Search, ChevronLeft, ChevronRight } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import {
@@ -36,6 +36,9 @@ export function ActivitiesScreen({ allowed }: { allowed: UserRoleScreen[] }) {
   const [activities, setActivities] = useState<ActivityRow[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
+  /* Lo que de verdad se consulta. Ahora la búsqueda pega a la base, así que
+     sin este retardo cada tecla sería un viaje de ida y vuelta. */
+  const [searchAplicado, setSearchAplicado] = useState("")
   const [entityFilter, setEntityFilter] = useState<string>("all")
   const [page, setPage] = useState(0)
   const [totalCount, setTotalCount] = useState(0)
@@ -55,6 +58,36 @@ export function ActivitiesScreen({ allowed }: { allowed: UserRoleScreen[] }) {
         query = query.like("entity_type", `${entityFilter}%`)
       }
 
+      /* La búsqueda va a la BASE, no a la página.
+       *
+       * Antes se filtraban las 20 filas ya traídas, así que buscar algo que
+       * estuviera en la página 45 no devolvía nada: había que adivinar en qué
+       * página estaba y viajar hasta ella. Además el contador seguía diciendo
+       * el total sin filtrar, y la paginación quedaba descuadrada.
+       *
+       * Al consultar contra la base, el conteo exacto vuelve con el mismo
+       * query, así que las páginas ya son las de los resultados. */
+      const q = searchAplicado.trim()
+      if (q) {
+        /* La coma y los paréntesis son la sintaxis de or() en PostgREST: si
+           pasan tal cual, rompen la consulta. Se cambian por comodín, que
+           además hace la búsqueda más tolerante. */
+        const seguro = q.replace(/[(),*]/g, "%")
+
+        const condiciones = [
+          `entity_label.ilike.%${seguro}%`,
+          `actor_email.ilike.%${seguro}%`,
+          `event_type.ilike.%${seguro}%`,
+        ]
+
+        /* El usuario teclea lo que VE ("Miembro agregado"), pero la columna
+           guarda el código ("team.member_added"). Se traduce al revés. */
+        const codigos = tiposDeEventoQueCoinciden(q)
+        if (codigos.length > 0) condiciones.push(`event_type.in.(${codigos.join(",")})`)
+
+        query = query.or(condiciones.join(","))
+      }
+
       const { data, count, error } = await query
 
       if (error) {
@@ -62,25 +95,18 @@ export function ActivitiesScreen({ allowed }: { allowed: UserRoleScreen[] }) {
         setActivities([])
         setTotalCount(0)
       } else {
-        let rows = (data ?? []) as ActivityRow[]
-
-        if (search.trim()) {
-          const q = search.trim().toLowerCase()
-          rows = rows.filter(
-            (r) =>
-              (r.entity_label ?? "").toLowerCase().includes(q) ||
-              (r.actor_email ?? "").toLowerCase().includes(q) ||
-              formatEventType(r.event_type).toLowerCase().includes(q),
-          )
-        }
-
-        setActivities(rows)
+        setActivities((data ?? []) as ActivityRow[])
         setTotalCount(count ?? 0)
       }
     } finally {
       setLoading(false)
     }
-  }, [page, entityFilter, search])
+  }, [page, entityFilter, searchAplicado])
+
+  useEffect(() => {
+    const t = setTimeout(() => setSearchAplicado(search), 300)
+    return () => clearTimeout(t)
+  }, [search])
 
   useEffect(() => {
     fetchActivities()

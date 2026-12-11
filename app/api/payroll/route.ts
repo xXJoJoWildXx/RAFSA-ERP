@@ -68,6 +68,11 @@ export async function POST(req: Request) {
       obra_id: null, // (se resuelve por nombre en el reporte; FK opcional)
       real_total: l.real_total ?? 0,
       fiscal_neto: l.fiscal_neto ?? 0,
+      /* Se guarda el valor CRUDO, negativo incluido: es el rastro de que a
+         esa persona se le depositó de más. Lo que nunca suma en negativo es
+         el total (total_efectivo arriba ya viene acotado) ni los reportes,
+         que pasan por efectivoAPagar. Por eso la suma de estas líneas puede
+         no dar el total guardado, y es a propósito. */
       efectivo: l.real_total != null ? l.efectivo ?? 0 : 0,
       bank_name: l.bank_name,
       account_number: l.account_number,

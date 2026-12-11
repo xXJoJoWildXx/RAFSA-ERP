@@ -49,8 +49,14 @@ export async function logActivity(params: {
   }
 }
 
-export function formatEventType(event_type: string): string {
-  const map: Record<string, string> = {
+/**
+ * Etiqueta visible de cada tipo de evento.
+ *
+ * Se exporta para que la búsqueda del tab de Actividades pueda ir al revés:
+ * el usuario teclea lo que VE ("Miembro agregado") y hay que traducirlo al
+ * código que está guardado ("team.member_added") antes de consultar.
+ */
+export const ETIQUETAS_EVENTO: Record<string, string> = {
     "employee.created":              "Empleado creado",
     "employee.deleted":              "Empleado eliminado",
     "employee.status_changed":       "Estatus de empleado cambiado",
@@ -101,8 +107,29 @@ export function formatEventType(event_type: string): string {
     "proveedor.envio_eliminado":     "Envío a obra eliminado",
     "proveedor.renta_asignada":      "Renta asignada a obra",
     "proveedor.renta_devuelta":      "Renta devuelta",
-  }
-  return map[event_type] ?? event_type
+}
+
+export function formatEventType(event_type: string): string {
+  return ETIQUETAS_EVENTO[event_type] ?? event_type
+}
+
+/** Sin acentos y en minúsculas, para que "envio" encuentre "Envío". */
+function normalizar(t: string): string {
+  return t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim()
+}
+
+/**
+ * Códigos de evento cuya etiqueta visible contiene el texto buscado.
+ *
+ * La búsqueda corre contra la base, que guarda el código, no la etiqueta.
+ * Sin esta traducción buscar "Miembro agregado" no encontraría nada.
+ */
+export function tiposDeEventoQueCoinciden(texto: string): string[] {
+  const q = normalizar(texto)
+  if (!q) return []
+  return Object.entries(ETIQUETAS_EVENTO)
+    .filter(([, etiqueta]) => normalizar(etiqueta).includes(q))
+    .map(([codigo]) => codigo)
 }
 
 /* ───────────────────────────────────────────

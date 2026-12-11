@@ -242,7 +242,10 @@ export async function POST(req: NextRequest) {
         // Horas extra de los SIETE días. El domingo no entra en workDates
         // porque no se le cuenta asistencia ni falta, pero quien trabaja ese
         // día cobra toda la jornada como extra y esas horas sí se pagan.
-        const overtimeHours = horasExtraDeLaSemana(empAtt)
+        /* .horas y no el objeto: aquí la asistencia está acotada a UNA obra
+           y una obra no puede tener dos registros del mismo día por persona,
+           así que no hay espejeo que descartar. */
+        const overtimeHours = horasExtraDeLaSemana(empAtt).horas
 
         for (const wd of workDates) {
           const rec = empAtt.find((a) => a.date === wd)

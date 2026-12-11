@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect, useCallback } from "react"
 import { supabase } from "@/lib/supabaseClient"
+import { InventoryPagoModal } from "@/components/inventoryPagoModal"
 import { useAuth } from "@/lib/auth-context"
 import { logActivity } from "@/lib/activityLog"
 import { Button } from "@/components/ui/button"
@@ -18,6 +19,7 @@ import {
   ClipboardList, Eye, Upload, CheckCircle2, XCircle, Loader2, Search,
   Trash2, FileText, Truck, Download, AlertTriangle, FileCheck2, PackageCheck, FileCode2,
   Info, X, ChevronDown, Building2, HardHat, Printer, FileBarChart2,
+  Banknote,
 } from "lucide-react"
 import {
   InventoryProduct, InventoryOrder, OrderItem, OrderInvoice, CfdiData,
@@ -46,9 +48,14 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
   // "pendientes" agrupa pending + in_progress, que es justo lo que cuenta el
   // card de Pendientes. Arranca ahí: es lo que requiere atención.
   const [statusFilter, setStatusFilter] = useState<string>("pendientes")
+  /* "Pagada" no es un estado de la orden: la orden sigue completada. Es la
+     existencia de un renglón de pago, y por eso se lleva aparte. */
+  const [pagadas, setPagadas] = useState<Set<string>>(new Set())
+  const [pagoOpen, setPagoOpen] = useState(false)
 
   // Reporte del periodo (lo descarga oficina, no almacén)
   const puedeReportar = can(user?.role, "inventory.orders.report")
+  const puedePagar = can(user?.role, "inventory.orders.pay")
   const [reportOpen, setReportOpen] = useState(false)
 
   // Create dialog
@@ -93,10 +100,16 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
 
   const loadOrders = useCallback(async () => {
     setLoading(true)
-    const { data } = await supabase
-      .from("inventory_orders")
-      .select("*, obras(name), inventory_order_items(id), inventory_order_invoices(id)")
-      .order("created_at", { ascending: false })
+    const [{ data }, pagosRes] = await Promise.all([
+      supabase
+        .from("inventory_orders")
+        .select("*, obras(name), inventory_order_items(id), inventory_order_invoices(id)")
+        .order("created_at", { ascending: false }),
+      supabase.from("inventory_order_payment_items").select("order_id"),
+    ])
+    setPagadas(
+      new Set(((pagosRes.data ?? []) as { order_id: string }[]).map((p) => p.order_id)),
+    )
     setOrders(
       (data ?? []).map((o: any) => ({
         ...o,
@@ -166,11 +179,15 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
     let arr = [...visibleOrders]
     if (statusFilter === "pendientes") {
       arr = arr.filter((o) => o.status === "pending" || o.status === "in_progress")
+    } else if (statusFilter === "pagadas") {
+      arr = arr.filter((o) => pagadas.has(o.id))
+    } else if (statusFilter === "por_pagar") {
+      arr = arr.filter((o) => o.status === "completed" && !pagadas.has(o.id))
     } else if (statusFilter !== "all") {
       arr = arr.filter((o) => o.status === statusFilter)
     }
     return arr
-  }, [visibleOrders, statusFilter])
+  }, [visibleOrders, statusFilter, pagadas])
 
   // Se sigue contemplando "in_progress" al LEER aunque ya no se escriba:
   // una orden vieja en ese estado debe seguir apareciendo como pendiente.
@@ -439,6 +456,17 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
   // incluidos). Va por API porque los archivos viven en un bucket privado.
   async function cancelOrder() {
     if (!detail) return
+    /* Una orden ya pagada no se borra: la base lo impide para no dejar un
+       pago apuntando al vacío, y sin este aviso el usuario sólo vería un
+       error crudo de llave foránea. */
+    if (pagadas.has(detail.id)) {
+      notify(
+        "Esta orden ya tiene un pago registrado. Elimina primero el pago si necesitas borrarla.",
+        "error",
+        "No se puede eliminar",
+      )
+      return
+    }
     const ok = await askConfirm({
       title: `Cancelar orden · ${detail.folio}`,
       message:
@@ -673,10 +701,27 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
             <option value="pendientes">Pendiente</option>
             <option value="delivered">Entregada · factura pendiente</option>
             {role !== "almacen" && <option value="completed">Completada</option>}
+            {puedePagar && <option value="por_pagar">Completada · por pagar</option>}
+            {puedePagar && <option value="pagadas">Pagada</option>}
           </select>
           <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-500 transition-colors group-hover:text-white" />
         </div>
-        <span className="ml-auto text-xs text-slate-500">{filtered.length} orden{filtered.length !== 1 ? "es" : ""}</span>
+
+        {/* El pago vive aquí y no arriba a propósito: se decide mirando la
+            lista de órdenes, no al entrar a la pantalla. */}
+        {puedePagar && (
+          <Button
+            onClick={() => setPagoOpen(true)}
+            className="ml-auto cursor-pointer bg-emerald-600 hover:bg-emerald-500 text-white font-semibold h-9"
+          >
+            <Banknote className="w-4 h-4 mr-2" />
+            Registrar pago
+          </Button>
+        )}
+
+        <span className={`text-xs text-slate-500 ${puedePagar ? "" : "ml-auto"}`}>
+          {filtered.length} orden{filtered.length !== 1 ? "es" : ""}
+        </span>
       </div>
 
       {/* Table */}
@@ -710,7 +755,16 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
                     <TableCell className="text-center text-sm text-slate-300">{o.item_count}</TableCell>
                     <TableCell className="text-center text-sm text-slate-300">{o.invoice_count}</TableCell>
                     <TableCell className="text-xs text-slate-400">{formatDate(o.created_at)}</TableCell>
-                    <TableCell><Badge className={`text-[10px] border ${sb.cls}`}>{sb.label}</Badge></TableCell>
+                    <TableCell>
+                      <div className="flex items-center gap-1.5">
+                        <Badge className={`text-[10px] border ${sb.cls}`}>{sb.label}</Badge>
+                        {pagadas.has(o.id) && (
+                          <Badge className="text-[10px] border bg-emerald-500/15 text-emerald-400 border-emerald-500/25">
+                            Pagada
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
                         <Button
@@ -1016,6 +1070,16 @@ export function InventoryOrders({ role, headerRight }: { role: "admin" | "user" 
       {/* ─── Reporte de órdenes del periodo ─── */}
       {puedeReportar && reportOpen && (
         <InventoryOrdersReportModal open={reportOpen} onClose={() => setReportOpen(false)} notify={notify} />
+      )}
+
+      {/* ─── Registro de pago de órdenes ─── */}
+      {puedePagar && (
+        <InventoryPagoModal
+          open={pagoOpen}
+          onOpenChange={setPagoOpen}
+          userId={user?.id ?? null}
+          onGuardado={() => { void loadOrders(); setStatusFilter("pagadas") }}
+        />
       )}
 
       {/* ─── Confirmación propia (sustituye window.confirm) ─── */}
