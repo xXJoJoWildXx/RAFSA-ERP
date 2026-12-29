@@ -28,6 +28,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { supabase } from "@/lib/supabaseClient"
+import { logActivity } from "@/lib/activityLog"
 
 type OrdenPagable = {
   id: string
@@ -213,6 +214,22 @@ export function InventoryPagoModal({
       )
       return
     }
+
+    /* Queda en la bitácora para que la cancelación de un pago no aparezca
+       después sin su registro. No se espera: si falla, el pago ya quedó. */
+    void logActivity({
+      event_type: "inventory.pago_registrado",
+      entity_type: "inventory_order_payment",
+      entity_id: pago.id,
+      entity_label: `${money(monto)} · ${seleccionadas.length} ${seleccionadas.length === 1 ? "orden" : "órdenes"}`,
+      metadata: {
+        monto,
+        ordenes: seleccionadas.length,
+        pagado_el: fecha,
+        metodo: metodo.trim() || null,
+        referencia: referencia.trim() || null,
+      },
+    }).catch(() => {})
 
     setGuardando(false)
     onGuardado()

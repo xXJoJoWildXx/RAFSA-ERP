@@ -22,6 +22,7 @@ import {
   Package, Search, Plus, Eye, Pencil, Trash2, Download, Layers, DollarSign,
   ChevronLeft, ChevronRight, ChevronDown, Check, X, Barcode, Weight, Ruler, Tag,
   ArrowUpDown, ArrowUp, ArrowDown, BoxIcon, ClipboardList, CalendarClock, History, Loader2,
+  Banknote,
 } from "lucide-react"
 import {
   InventoryProduct, PriceNotification, PriceHistoryRow,
@@ -342,6 +343,12 @@ export function InventarioScreen({ allowed }: { allowed: UserRoleScreen[] }) {
                 <Link href={`${basePath}/inventario/ordenes`} className="px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-700 flex items-center gap-1.5">
                   <ClipboardList className="w-3.5 h-3.5" /> Órdenes
                 </Link>
+                {/* Almacén no paga, así que tampoco ve el segmento. */}
+                {can(user?.role, "inventory.orders.pay") && (
+                  <Link href={`${basePath}/inventario/pagos`} className="px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-700 flex items-center gap-1.5">
+                    <Banknote className="w-3.5 h-3.5" /> Pagos
+                  </Link>
+                )}
               </div>
             </div>
           </div>

@@ -25,6 +25,18 @@ import type { Periodo, ResumenFinanzas } from "@/lib/finanzasData"
 const IVA = 1.16
 const round2 = (n: number) => Math.round(n * 100) / 100
 
+/** La vista de egresos guarda el tipo en clave ('administracion'), sin
+ *  acento y en minúscula. En un documento que ve el cliente tiene que decir
+ *  "Administración". */
+const ETIQUETA_CONCEPTO: Record<string, string> = {
+  material: "Material",
+  renta: "Renta",
+  servicio: "Servicio",
+  administracion: "Administración",
+}
+export const etiquetaConcepto = (clave: string | null | undefined): string =>
+  (clave && ETIQUETA_CONCEPTO[clave]) || "Material"
+
 function iso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 }
@@ -128,11 +140,38 @@ export type FiscalPeriodo = {
   semanasConRegistro: string[]
 }
 
+/** Un pago de administración: IMSS, SAT, servicios de la empresa. */
+export type EgresoAdministracion = {
+  fecha: string
+  folio: string
+  concepto: string
+  /** Nombre de la obra si se cargó a una, null si es gasto general. */
+  obra: string | null
+  importe: number
+}
+
+/** Los pagos de administración del periodo.
+ *
+ *  Van aparte del desglose por obra porque la mayoría NO pertenece a
+ *  ninguna: son gasto de la empresa. Los que sí se cargaron a una obra ya
+ *  están contados dentro de esa obra (entran por la vista de egresos como
+ *  concepto 'administracion'), así que aquí su total es informativo y NO
+ *  debe sumarse otra vez. */
+export type AdministracionPeriodo = {
+  /** Gasto general: sin obra. Esto no aparece en ningún otro lado. */
+  general: EgresoAdministracion[]
+  generalTotal: number
+  /** Cargados a obra. Ya contados en cada obra; aquí sólo para cuadrar. */
+  enObra: EgresoAdministracion[]
+  enObraTotal: number
+}
+
 export type ReporteFinanzas = {
   resumen: ResumenFinanzas
   obras: ObraReporte[]
   semanas: number
   fiscal: FiscalPeriodo
+  administracion: AdministracionPeriodo
   /** Empleados activos y su costo semanal, para el encabezado de nómina */
   plantillaActivos: number
   plantillaSemanal: number
@@ -154,6 +193,7 @@ export async function cargarReporteFinanzas(
   const [
     obrasRes, cobrosRes, facturasRes, abiertasRes, billingRes,
     ordenesRes, provRes, nominasRes, asignacionesRes, empleadosRes, corridasRes,
+    adminRes,
   ] = await Promise.all([
     supabase.from("obras").select("id, name, code, empresa_id, empresas(name)"),
     supabase.from("obra_state_accounts").select("obra_id, amount, concept").gte("date", d).lte("date", h),
@@ -187,6 +227,17 @@ export async function cargarReporteFinanzas(
       .eq("kind", "nomina")
       .gte("week_start", d)
       .lte("week_start", h),
+    /* Pagos de administración del periodo. Se leen de la tabla y no de
+       proveedores_egresos_por_obra porque esa vista es POR OBRA: el gasto
+       general no tiene obra y ahí no aparece. Sin esta consulta, un pago
+       general quedaría invisible en todo el reporte. */
+    supabase
+      .from("proveedores_facturas")
+      .select("folio, fecha, total, notas, obra_id, obras(name)")
+      .eq("es_administracion", true)
+      .neq("status", "cancelada")
+      .gte("fecha", isoInicio(periodo.desde))
+      .lte("fecha", isoFin(periodo.hasta)),
   ])
 
   // El puesto se guarda en código (ayudante_obra); en un documento que ve el
@@ -271,7 +322,7 @@ export async function cargarReporteFinanzas(
     if (!p.obra_id) continue
     const e: EgresoProveedor = {
       fecha: p.fecha ?? "",
-      tipo: p.concepto_tipo ?? "Material",
+      tipo: etiquetaConcepto(p.concepto_tipo),
       proveedor: p.proveedor ?? "Sin proveedor",
       descripcion: p.descripcion ?? "",
       cantidad: p.cantidad != null ? Number(p.cantidad) : null,
@@ -536,10 +587,43 @@ export async function cargarReporteFinanzas(
   const fiscalEnObras = round2(obrasReporte.reduce((acc, o) => acc + o.nominaFiscal, 0))
   const nominaEnObras = round2(obrasReporte.reduce((acc, o) => acc + o.nominaCapturada, 0))
 
+  // ── Pagos de administración ──
+  type AdminRow = {
+    folio: string | null
+    fecha: string | null
+    total: number | string | null
+    notas: string | null
+    obra_id: string | null
+    obras: { name: string } | { name: string }[] | null
+  }
+  const adminGeneral: EgresoAdministracion[] = []
+  const adminEnObra: EgresoAdministracion[] = []
+  for (const a of ((adminRes.data as AdminRow[] | null) ?? [])) {
+    const ob = Array.isArray(a.obras) ? a.obras[0] : a.obras
+    const fila: EgresoAdministracion = {
+      fecha: a.fecha ? String(a.fecha).slice(0, 10) : "",
+      folio: a.folio ?? "sin folio",
+      concepto: (a.notas ?? "").trim() || "Pago de administración",
+      obra: a.obra_id ? ob?.name ?? "obra" : null,
+      importe: round2(Number(a.total || 0)),
+    }
+    ;(a.obra_id ? adminEnObra : adminGeneral).push(fila)
+  }
+  const porFecha = (x: EgresoAdministracion, y: EgresoAdministracion) =>
+    x.fecha.localeCompare(y.fecha)
+  adminGeneral.sort(porFecha)
+  adminEnObra.sort(porFecha)
+
   return {
     resumen,
     obras: obrasReporte,
     semanas,
+    administracion: {
+      general: adminGeneral,
+      generalTotal: round2(adminGeneral.reduce((s2, x) => s2 + x.importe, 0)),
+      enObra: adminEnObra,
+      enObraTotal: round2(adminEnObra.reduce((s2, x) => s2 + x.importe, 0)),
+    },
     fiscal: {
       total: fiscalTotal,
       efectivo: round2(nominaEnObras - fiscalEnObras),

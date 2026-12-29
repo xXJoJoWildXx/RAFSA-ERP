@@ -16,6 +16,7 @@ export type ActivityEventType =
   | "inventory.order_delivered" | "inventory.order_completed"
   | "inventory.invoice_uploaded"
   | "inventory.product_created" | "inventory.product_updated"
+  | "inventory.pago_registrado" | "inventory.pago_cancelado"
   | "document.uploaded" | "document.deleted"
   // Proveedores. Los cuatro últimos los genera el job de pg_cron, no un usuario.
   | "proveedor.factura_subida" | "proveedor.envio_confirmado"
@@ -93,6 +94,8 @@ export const ETIQUETAS_EVENTO: Record<string, string> = {
     "inventory.invoice_uploaded":    "Factura de orden subida",
     "inventory.product_created":     "Producto nuevo inventario",
     "inventory.product_updated":     "Producto de inventario actualizado",
+    "inventory.pago_registrado":     "Pago de órdenes registrado",
+    "inventory.pago_cancelado":      "Pago de órdenes cancelado",
     "document.uploaded":             "Documento subido",
     "document.deleted":              "Documento eliminado",
     "proveedor.factura_subida":      "Factura de proveedor subida",
@@ -156,6 +159,8 @@ export function activityTone(event_type: string): ActivityTone {
     "inventory.order_delivered":    "success",
     "inventory.order_completed":    "success",
     "inventory.product_created":    "success",
+    "inventory.pago_registrado":    "success",
+    "inventory.pago_cancelado":     "danger",
     // La descarta el sistema porque nadie la resolvió: es un aviso, no un logro
     "bajada.auto_descartada":       "warning",
   }
