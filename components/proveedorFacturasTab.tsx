@@ -10,6 +10,7 @@ import { supabase } from "@/lib/supabaseClient"
 import { useRealtimeRefresco, TABLAS_PROVEEDORES } from "@/lib/useRealtimeRefresco"
 import { ProveedorFacturaUpload } from "@/components/proveedorFacturaUpload"
 import { ProveedorPagosModal, type FacturaParaPago } from "@/components/proveedorPagosModal"
+import { ProveedorPagoAdminModal } from "@/components/proveedorPagoAdminModal"
 import { useAuth } from "@/lib/auth-context"
 import { can } from "@/lib/permissions"
 
@@ -20,6 +21,8 @@ type FacturaFila = {
   folio_completo: string
   proveedor: string
   entidad_propia: string | null
+  /** Fecha de emisión. La vista la expone; el tipo no la declaraba. */
+  fecha: string | null
   moneda: string
   total: number
   monto_pagado: number
@@ -30,6 +33,10 @@ type FacturaFila = {
   fecha_vencimiento: string | null
   status: "por_revisar" | "procesada" | "con_errores"
   num_pagos: number
+  /** Pago de administración: no es factura de proveedor. */
+  es_administracion: boolean
+  obra_id: string | null
+  obra: string | null
 }
 
 type ItemFila = {
@@ -93,6 +100,7 @@ export function ProveedorFacturasTab() {
   const { user } = useAuth()
   // El RLS ya lo impide; esto es para no enseñar un botón que va a tronar.
   const puedeBorrar = can(user?.role, "suppliers.invoices.delete")
+  const [adminOpen, setAdminOpen] = useState(false)
 
   const cargar = useCallback(async () => {
     setError(null)
@@ -147,6 +155,10 @@ export function ProveedorFacturasTab() {
           <Button variant="ghost" onClick={() => void cargar()}
             className="text-slate-400 hover:text-slate-200 hover:bg-slate-700/60" aria-label="Refrescar">
             <RefreshCw className="w-4 h-4" />
+          </Button>
+          <Button onClick={() => setAdminOpen(true)}
+            className="bg-amber-600 hover:bg-amber-500 text-white cursor-pointer">
+            <Plus className="w-4 h-4 mr-1.5" />Pago Administración
           </Button>
           <Button onClick={() => setSubirOpen(true)} style={{ background: "#0174bd" }} className="text-white">
             <Plus className="w-4 h-4 mr-1.5" />Subir factura
@@ -209,6 +221,13 @@ export function ProveedorFacturasTab() {
         onRegistrada={(id) => { setFiltro("por_revisar"); setAbierta(id); void cargar() }}
       />
 
+      <ProveedorPagoAdminModal
+        open={adminOpen}
+        onOpenChange={setAdminOpen}
+        userId={user?.id ?? null}
+        onGuardado={() => { setFiltro("pendientes"); void cargar() }}
+      />
+
       <ProveedorPagosModal
         factura={pagosDe}
         open={!!pagosDe}
@@ -243,7 +262,7 @@ function FilaFactura({
   const venc = VENC_INFO[f.estado_vencimiento]
 
   useEffect(() => {
-    if (!abierta) return
+    if (!abierta || f.es_administracion) return
     let vivo = true
     setCargandoItems(true)
     void (async () => {
@@ -259,6 +278,26 @@ function FilaFactura({
     })()
     return () => { vivo = false }
   }, [abierta, f.id])
+
+  /** Abre el comprobante en una pestaña. El bucket es privado, así que hace
+   *  falta una URL firmada; dura lo suficiente para verlo o descargarlo. */
+  const abrirPdfAdmin = useCallback(async (facturaId: string) => {
+    const { data: fila } = await supabase
+      .from("proveedores_facturas")
+      .select("pdf_object_path")
+      .eq("id", facturaId)
+      .maybeSingle()
+    const ruta = (fila as any)?.pdf_object_path
+    if (!ruta) { setErrorProc("Este pago no tiene PDF guardado."); return }
+    const { data, error } = await supabase.storage
+      .from("proveedores-docs")
+      .createSignedUrl(ruta, 300)
+    if (error || !data?.signedUrl) {
+      setErrorProc(`No se pudo abrir el comprobante: ${detalle(error)}`)
+      return
+    }
+    window.open(data.signedUrl, "_blank", "noopener,noreferrer")
+  }, [])
 
   const asignarObra = useCallback(async (itemId: string, obraId: string | null) => {
     setItems(prev => prev.map(i => (i.id === itemId ? { ...i, obra_id: obraId } : i)))
@@ -313,8 +352,13 @@ function FilaFactura({
   const faltanObras = items.filter(
     i => !i.procesado && KIND_INFO[i.kind].necesitaObra && !i.obra_id && !i.obra_sugerida_id)
 
+  /* Un pago de administración no es una factura de proveedor y no debe
+     leerse como tal: lleva franja y fondo ámbar, su propia etiqueta y, en
+     lugar del proveedor, el destino del gasto. */
+  const esAdmin = f.es_administracion
+
   return (
-    <div>
+    <div className={esAdmin ? "bg-amber-500/[0.04] border-l-2 border-l-amber-500/60" : ""}>
       <div className="flex items-stretch">
       <button onClick={onToggle}
         className="flex-1 min-w-0 px-4 py-3 flex items-center gap-3 hover:bg-slate-700/30 transition-colors text-left">
@@ -324,6 +368,11 @@ function FilaFactura({
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-medium text-slate-200">{f.folio_completo}</span>
+            {esAdmin && (
+              <span className="rounded-md px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                Pago administración
+              </span>
+            )}
             {f.status === "por_revisar" && (
               <span className="rounded-md px-1.5 py-0.5 text-[10px] font-medium bg-[#0174bd]/15 text-[#4da8e8]">
                 Por revisar
@@ -337,7 +386,9 @@ function FilaFactura({
             )}
           </div>
           <p className="text-xs text-slate-500 truncate mt-0.5">
-            {f.proveedor}
+            {esAdmin
+              ? (f.obra ? <>Cargado a <span className="text-[#4da8e8]">{f.obra}</span></> : "Gasto general")
+              : f.proveedor}
             {f.entidad_propia && <> · para {f.entidad_propia}</>}
           </p>
         </div>
@@ -387,7 +438,38 @@ function FilaFactura({
       )}
       </div>
 
-      {abierta && (
+      {abierta && esAdmin && (
+        /* Un pago de administración no tiene partidas que repartir ni nada
+           que procesar: lo útil al abrirlo es ver qué se pagó y el PDF. */
+        <div className="px-4 pb-4 pt-3 bg-slate-900/30 border-t border-slate-700/60 space-y-2">
+          <div className="grid sm:grid-cols-3 gap-3 text-xs">
+            <div>
+              <p className="text-slate-500">Destino</p>
+              <p className="text-slate-200 mt-0.5">{f.obra ?? "Gasto general"}</p>
+            </div>
+            <div>
+              <p className="text-slate-500">Emisión</p>
+              <p className="text-slate-200 mt-0.5">
+                {f.fecha ? new Date(f.fecha).toLocaleDateString("es-MX",
+                  { day: "numeric", month: "short", year: "numeric" }) : "—"}
+              </p>
+            </div>
+            <div>
+              <p className="text-slate-500">Importe</p>
+              <p className="text-slate-200 mt-0.5 tabular-nums">{money(f.total, f.moneda)}</p>
+            </div>
+          </div>
+          <button
+            onClick={() => void abrirPdfAdmin(f.id)}
+            className="inline-flex items-center gap-1.5 text-xs text-[#4da8e8] hover:text-[#7cc3f0] cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            Abrir el comprobante
+          </button>
+        </div>
+      )}
+
+      {abierta && !esAdmin && (
         <div className="px-4 pb-4 pt-1 bg-slate-900/30 border-t border-slate-700/60">
           {cargandoItems ? (
             <div className="py-6 text-center">

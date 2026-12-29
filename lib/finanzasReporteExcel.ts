@@ -98,6 +98,7 @@ export async function generateFinanzasReporteExcel(rep: ReporteFinanzas): Promis
   hojaObras(wb, rep)
   hojaInventario(wb, rep)
   hojaProveedores(wb, rep)
+  hojaAdministracion(wb, rep)
   hojaNomina(wb, rep)
 
   const buffer = await wb.xlsx.writeBuffer()
@@ -409,6 +410,88 @@ function moneyTxt(n: number): string {
   return (Number(n) || 0).toLocaleString("es-MX", {
     style: "currency", currency: "MXN", minimumFractionDigits: 2, maximumFractionDigits: 2,
   })
+}
+
+/* ─── Administración ─── */
+
+/** Los pagos de administración viven en su propia hoja porque la mayoría no
+ *  pertenece a ninguna obra: son de la empresa. La hoja de Proveedores es
+ *  "por obra" y no los puede alojar. La columna DESTINO distingue el gasto
+ *  general del que se cargó a una obra; el total de abajo suma SÓLO el
+ *  general, porque lo cargado a obra ya está contado en Proveedores y
+ *  sumarlo aquí lo contaría dos veces. */
+function hojaAdministracion(wb: any, rep: ReporteFinanzas) {
+  const ws = wb.addWorksheet("Administración", { views: [{ showGridLines: false }] })
+  ws.columns = [{ width: 13 }, { width: 30 }, { width: 52 }, { width: 30 }, { width: 18 }]
+  const LAST = 5
+  let r = titulo(ws, rep, "GASTOS DE ADMINISTRACIÓN", LAST)
+
+  encabezado(ws, r, ["FECHA", "DOCUMENTO", "CONCEPTO", "DESTINO", "IMPORTE"],
+    ["center", "left", "left", "left", "right"])
+  const filaHeader = r
+  r++
+
+  const ad = rep.administracion
+  const filas = [...ad.general, ...ad.enObra]
+  let alt = false
+  for (const x of filas) {
+    const valores: [any, string | undefined][] = [
+      [x.fecha ? new Date(`${x.fecha}T00:00:00`) : "", x.fecha ? FECHA : undefined],
+      [x.folio, undefined],
+      [x.concepto, undefined],
+      [x.obra ?? "Gasto general de la empresa", undefined],
+      [x.importe, MONEY],
+    ]
+    valores.forEach(([valor, fmt], j) => {
+      const cell = ws.getCell(r, j + 1)
+      cell.value = valor
+      if (fmt) cell.numFmt = fmt
+      cell.font = {
+        size: 10,
+        bold: j === 4,
+        // Lo cargado a obra se ve en gris: está aquí para consultarlo, pero
+        // no entra en el total de esta hoja.
+        color: { argb: x.obra ? C.muted : C.ink },
+      }
+      cell.alignment = { horizontal: j === 0 ? "center" : j === 4 ? "right" : "left" }
+      if (alt) fill(cell, C.rowAlt)
+      borde(cell)
+    })
+    alt = !alt
+    r++
+  }
+
+  if (filas.length > 0) {
+    const etiqueta = ws.getCell(r, 4)
+    etiqueta.value = "TOTAL GASTO GENERAL"
+    etiqueta.font = { bold: true, size: 10, color: { argb: C.white } }
+    fill(etiqueta, C.navy)
+    etiqueta.alignment = { horizontal: "right" }
+    const tot = ws.getCell(r, 5)
+    tot.value = ad.generalTotal
+    tot.numFmt = MONEY
+    tot.font = { bold: true, size: 11, color: { argb: C.white } }
+    fill(tot, C.navy)
+    tot.alignment = { horizontal: "right" }
+    ws.autoFilter = { from: { row: filaHeader, column: 1 }, to: { row: r - 1, column: LAST } }
+    ws.views = [{ showGridLines: false, state: "frozen", ySplit: filaHeader }]
+
+    if (ad.enObra.length > 0) {
+      r += 2
+      ws.mergeCells(r, 1, r, LAST)
+      const nota = ws.getCell(r, 1)
+      nota.value =
+        `Los renglones en gris (${moneyTxt(ad.enObraTotal)}) se cargaron a una obra y ya están ` +
+        `contados en la hoja de Proveedores. No se suman en el total de arriba.`
+      nota.font = { italic: true, size: 9, color: { argb: C.muted } }
+      nota.alignment = { wrapText: true, vertical: "top" }
+    }
+  } else {
+    ws.mergeCells(r, 1, r, LAST)
+    const cell = ws.getCell(r, 1)
+    cell.value = "Sin pagos de administración en el periodo."
+    cell.font = { italic: true, size: 10, color: { argb: C.muted } }
+  }
 }
 
 /* ─── Nómina ─── */

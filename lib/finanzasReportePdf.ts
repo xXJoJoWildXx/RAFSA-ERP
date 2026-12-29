@@ -484,6 +484,84 @@ export async function generateFinanzasReportePdf(rep: ReporteFinanzas): Promise<
     }
   }
 
+  // ── Gastos de administración ──
+  // Van en su propia sección porque la mayoría NO pertenece a ninguna obra:
+  // son de la empresa. El desglose por obra de más adelante no los puede
+  // mostrar, y sin esta sección quedarían invisibles en todo el reporte.
+  {
+    const ad = rep.administracion
+    if (ad.general.length > 0 || ad.enObra.length > 0) {
+      seccion(
+        "Gastos de administración",
+        "IMSS, SAT y servicios de la empresa",
+      )
+
+      if (ad.general.length > 0) {
+        tabla(
+          [
+            { titulo: "FECHA", ancho: 24 },
+            { titulo: "DOCUMENTO", ancho: 46 },
+            { titulo: "CONCEPTO", ancho: CW - 114, al: "izq" as const },
+            { titulo: "IMPORTE", ancho: 44, al: "der" as const },
+          ],
+          ad.general.map((x) => [
+            { texto: x.fecha ? fechaCorta(x.fecha) : "—", color: MUTED },
+            { texto: x.folio, color: MUTED },
+            { texto: x.concepto },
+            { texto: moneyExacto(x.importe) },
+          ]),
+          {
+            totales: [
+              { texto: "GASTO GENERAL DE LA EMPRESA" },
+              { texto: "" },
+              { texto: "" },
+              { texto: moneyExacto(ad.generalTotal) },
+            ],
+          },
+        )
+      }
+
+      /* Los cargados a obra ya están contados dentro de cada obra, en su
+         desglose de proveedores. Se listan para que cuadre la cuenta, con
+         el aviso de que NO se suman otra vez. */
+      if (ad.enObra.length > 0) {
+        asegurar(10)
+        doc.setFontSize(7.5)
+        doc.setTextColor(...MUTED)
+        doc.text(
+          "Cargados a una obra (ya contados en el desglose de esa obra, no se suman aquí):",
+          ML,
+          y + 3,
+        )
+        doc.setTextColor(...INK)
+        y += 6
+
+        tabla(
+          [
+            { titulo: "FECHA", ancho: 24 },
+            { titulo: "DOCUMENTO", ancho: 46 },
+            { titulo: "OBRA", ancho: CW - 114, al: "izq" as const },
+            { titulo: "IMPORTE", ancho: 44, al: "der" as const },
+          ],
+          ad.enObra.map((x) => [
+            { texto: x.fecha ? fechaCorta(x.fecha) : "—", color: MUTED },
+            { texto: x.folio, color: MUTED },
+            { texto: x.obra ?? "—" },
+            { texto: moneyExacto(x.importe), color: MUTED },
+          ]),
+          {
+            totales: [
+              { texto: "CARGADO A OBRAS (informativo)" },
+              { texto: "" },
+              { texto: "" },
+              { texto: moneyExacto(ad.enObraTotal) },
+            ],
+          },
+        )
+      }
+    }
+  }
+
   // ── Avisos de cobertura ──
   if (r.avisos.length > 0) {
     seccion("Qué tan completo está este reporte")
